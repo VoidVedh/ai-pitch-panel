@@ -1,0 +1,16 @@
+{$SITE_ADDRESS:https://localhost} {
+	# For local hostnames (localhost / *.local / internal IP), Caddy generates a local TLS cert automatically.
+	# For a public DNS domain (e.g. SITE_ADDRESS=pitch.company.com), remove `tls internal` to use Let's Encrypt.
+	tls internal
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	reverse_proxy app:8000 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

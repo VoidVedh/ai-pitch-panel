@@ -12,7 +12,14 @@ import {
 } from '/static/js/coaching.js';
 
 const $ = (id) => document.getElementById(id);
-const SHARK_NAMES = ['Market', 'Code', 'UI/UX', 'Logic', 'Security'];
+const SHARK_META = [
+  { name: 'Market', role: 'Need & Value', svg: '<svg aria-hidden="true" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="currentColor" opacity="0.14"/><path d="M12 31l7-8 6 5 11-13" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 15h6v6" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { name: 'Code', role: 'Implementation', svg: '<svg aria-hidden="true" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="currentColor" opacity="0.14"/><path d="M18 17l-7 7 7 7M30 17l7 7-7 7M26 14l-4 20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+  { name: 'UI/UX', role: 'Flow & Ease', svg: '<svg aria-hidden="true" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="currentColor" opacity="0.14"/><rect x="12" y="13" width="24" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="3"/><line x1="12" y1="20" x2="36" y2="20" stroke="currentColor" stroke-width="2.5"/><circle cx="19" cy="27" r="2.5" fill="currentColor"/></svg>' },
+  { name: 'Logic', role: 'Edge Cases', svg: '<svg aria-hidden="true" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="currentColor" opacity="0.14"/><circle cx="16" cy="17" r="4" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="32" cy="17" r="4" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="24" cy="33" r="4" fill="none" stroke="currentColor" stroke-width="3"/><path d="M19 20l4 9M29 20l-4 9" stroke="currentColor" stroke-width="2.5"/></svg>' },
+  { name: 'Security', role: 'Access & Data', svg: '<svg aria-hidden="true" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="currentColor" opacity="0.14"/><path d="M24 11l11 4v9c0 7-4.5 11.5-11 14-6.5-2.5-11-7-11-14v-9z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><path d="M19 24l3.5 3.5L30 20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+];
+const SHARK_NAMES = SHARK_META.map((s) => s.name);
 
 let currentUser = null;
 let csrfToken = null;
@@ -33,18 +40,23 @@ const gazeTracker = new LookingAwayTracker({ yawThresholdDeg: 28, pitchThreshold
 let gazeMonitor = null;
 const draftStore = new SectionDraftStore(window.localStorage);
 
-// Render 5 shark cards
-SHARK_NAMES.forEach((name) => {
+// Render 5 expressive SVG shark avatars on top
+SHARK_META.forEach(({ name, role, svg }) => {
   const card = document.createElement('div');
   card.className = 'shark';
   card.id = `shark-${name}`;
-  const icon = document.createElement('span');
-  icon.className = 'avatar';
-  icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = '🦈';
+  const iconWrap = document.createElement('span');
+  iconWrap.innerHTML = svg;
   const label = document.createElement('span');
+  label.className = 'shark-name';
   label.textContent = name;
-  card.append(icon, label);
+  const sub = document.createElement('span');
+  sub.className = 'shark-role';
+  sub.textContent = role;
+  const pill = document.createElement('span');
+  pill.className = 'speaking-pill';
+  pill.textContent = 'Asking';
+  card.append(iconWrap, label, sub, pill);
   $('panel').append(card);
 });
 
@@ -522,7 +534,8 @@ function renderProject(p) {
 
   const gallery = $('screenshots-gallery');
   gallery.replaceChildren();
-  (p.screenshots || []).forEach((s) => {
+  const shots = p.screenshots || [];
+  shots.forEach((s) => {
     const fig = document.createElement('figure');
     fig.style.margin = '0';
     const img = document.createElement('img');
@@ -537,6 +550,37 @@ function renderProject(p) {
     fig.append(img, cap);
     gallery.append(fig);
   });
+
+  // Update centre App View stage inside Pitch Room
+  const stageTabs = $('stage-shot-tabs');
+  if (stageTabs) {
+    stageTabs.replaceChildren();
+    if (!shots.length) {
+      $('stage-placeholder').hidden = false;
+      $('stage-img').hidden = true;
+      $('stage-caption').hidden = true;
+    } else {
+      const showShot = (s) => {
+        $('stage-placeholder').hidden = true;
+        $('stage-img').src = s.url;
+        $('stage-img').alt = `Live app view of ${s.path}`;
+        $('stage-img').hidden = false;
+        $('stage-caption').textContent = `${s.label || s.path} (${s.path} · HTTP ${s.http_status ?? 'ok'})`;
+        $('stage-caption').hidden = false;
+      };
+      shots.slice(0, 6).forEach((s, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'secondary';
+        btn.style.minBlockSize = '36px';
+        btn.style.padding = '.25rem .6rem';
+        btn.textContent = s.path;
+        btn.addEventListener('click', () => showShot(s));
+        stageTabs.append(btn);
+        if (i === 0) showShot(s);
+      });
+    }
+  }
 
   // Sync server-persisted drafts into local store
   if (p.drafts) {
@@ -1165,6 +1209,36 @@ $('retry-weak-btn').addEventListener('click', async () => {
     $('text').focus();
     renderActiveQuestion(null);
     setStatus(`New attempt started! Focus on weak section(s): ${res.weak_sections.join(', ')}.`, false);
+  });
+});
+
+$('apk-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!projectId) return;
+  const file = $('apk-file')?.files?.[0];
+  if (!file) {
+    showError('Select an .apk file to inspect.');
+    return;
+  }
+  await withLoading($('apk-submit'), 'Inspecting APK…', async () => {
+    const form = new FormData();
+    form.append('apk', file, file.name);
+    form.append('run_appium', String(Boolean($('apk-run-appium')?.checked)));
+    const headers = csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
+    const res = await fetch(`/api/projects/${projectId}/android/inspect`, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: form,
+    });
+    const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    if (!res.ok) throw new Error(data.detail || `APK inspection failed (${res.status})`);
+    const st = data.static_analysis;
+    $('apk-result').textContent =
+      `Package: ${st.package_name} · Activities: ${st.activities.length} · ` +
+      `Sensitive permissions: ${st.sensitive_permissions.join(', ') || 'none'}` +
+      (data.appium ? ` · Appium: ${data.appium.status}` : ' · Appium: not run');
+    setStatus(`Inspected Android APK ${st.package_name} statically (never executed on host).`, false);
   });
 });
 

@@ -1,0 +1,81 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - MODEL=${MODEL:-qwen2.5:3b}
+      - EMBED_MODEL=${EMBED_MODEL:-bge-m3}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Pulling chat model $$MODEL and multilingual embedding model $$EMBED_MODEL..."
+        ollama pull "$$MODEL"
+        ollama pull "$$EMBED_MODEL"
+        echo "Models ready."
+    restart: "no"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_URL=http://ollama:11434
+      - MODEL=${MODEL:-qwen2.5:3b}
+      - EMBED_MODEL=${EMBED_MODEL:-bge-m3}
+      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-host.docker.internal,localhost}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - SECURE_COOKIES=${SECURE_COOKIES:-1}
+      - DB_PATH=/app/data/pitch_panel.db
+      - CHROMA_DIR=/app/data/chroma
+      - VOICES_DIR=/app/data/voices
+      - WHISPER_DIR=/app/data/whisper_models
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - app_data:/app/data
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    environment:
+      - SITE_ADDRESS=${SITE_ADDRESS:-https://localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  ollama_data:
+  app_data:
+  caddy_data:
+  caddy_config:

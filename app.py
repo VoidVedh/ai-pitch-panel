@@ -15,6 +15,11 @@ from fastapi.responses import FileResponse, Response as RawResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from pitch_panel.android_explorer import (
+    explore_apk_with_appium,
+    get_android_tooling_status,
+    inspect_apk_bytes,
+)
 from pitch_panel.auth import (
     SESSION_COOKIE,
     authenticate_user,
@@ -59,6 +64,7 @@ from pitch_panel.explorer import (
 from pitch_panel.indexer import delete_project_index, index_project_code
 from pitch_panel.jobs import get_job, list_user_jobs, submit_background_job
 from pitch_panel.llm import SharkQuestionResponse, call_ollama_structured
+from pitch_panel.logging_config import safe_access_log_middleware
 from pitch_panel.panel import evaluate_employee_answer, run_panel_turn
 from pitch_panel.repo import read_repo_snapshot, validate_repo_url
 from pitch_panel.report import compute_readiness_and_report
@@ -89,6 +95,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="AI Pitch Panel", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.middleware("http")(safe_access_log_middleware)
 
 
 @app.middleware("http")
@@ -873,3 +880,50 @@ def api_retry_weak_sections(
 def report(pid: str, user: dict[str, Any] = Depends(require_user)):
     p = _load_owned_project(pid, user)
     return {**format_public_project(p), "coaching_report": compute_readiness_and_report(p)}
+
+
+# ---------------- Android APK & Appium Endpoints (Phase 7) ----------------
+
+@app.get("/api/android/status")
+def api_android_status(_user: dict[str, Any] = Depends(require_user)):
+    return get_android_tooling_status()
+
+
+@app.post("/api/projects/{pid}/android/inspect", dependencies=[Depends(rate_limit("project", 10, 60))])
+async def api_android_inspect_apk(
+    pid: str,
+    apk: UploadFile = File(...),
+    run_appium: bool = Form(False),
+    user: dict[str, Any] = Depends(require_csrf),
+):
+    """Statically inspect an Android APK (without executing it on host) and optionally run read-only Appium check."""
+    p = _load_owned_project(pid, user)
+    raw_bytes = await apk.read()
+    static_info = inspect_apk_bytes(raw_bytes, filename=apk.filename or "app.apk")
+
+    appium_result = None
+    if run_appium:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="apk_appium_") as td:
+            tmp_apk = Path(td) / "app.apk"
+            tmp_apk.write_bytes(raw_bytes)
+            appium_result = explore_apk_with_appium(
+                project_id=pid,
+                apk_path=tmp_apk,
+                package_name=static_info["package_name"],
+            )
+            if appium_result.get("screenshots"):
+                shots = list(p.get("screenshots") or []) + appium_result["screenshots"]
+                update_project_fields(pid, screenshots=shots)
+
+    # Record Android APK metadata inside project exploration record
+    exploration = dict(p.get("exploration") or {})
+    exploration["android_apk"] = {
+        "package_name": static_info["package_name"],
+        "activities_count": len(static_info["activities"]),
+        "sensitive_permissions": static_info["sensitive_permissions"],
+        "appium_status": appium_result["status"] if appium_result else "untested",
+    }
+    update_project_fields(pid, exploration=exploration)
+    return {"static_analysis": static_info, "appium": appium_result}
