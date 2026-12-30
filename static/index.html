@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Pitch Panel</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;background:#0f2a33;color:#eaf4f4;max-width:60rem;margin:auto;padding:1rem}
+h1{font-family:Georgia,serif}#panel{display:grid;grid-template-columns:repeat(5,1fr);gap:.4rem;text-align:center;font-size:.8rem}
+.s{padding:.6rem 0;border-bottom:4px solid #2b5866}.s b{display:block;font-size:2rem}.s.on{background:#ffb627;color:#14252b}
+input,textarea,select,button{font:inherit;padding:.5rem;margin:.25rem 0;border-radius:4px;border:1px solid #5b8793}
+input[type=text],textarea{width:100%;box-sizing:border-box}button{background:#ffb627;color:#14252b;cursor:pointer}
+video{width:12rem;float:right}#q{font-size:1.2rem}pre{white-space:pre-wrap}section{margin:1.5rem 0}
+</style>
+<h1>AI Pitch Panel</h1><div id="panel"></div><p id="q" aria-live="polite">Submit a project to meet your panel.</p>
+<section><input type="text" id="repo" placeholder="GitHub repository URL"><input type="text" id="url" placeholder="Live app URL">
+<input type="text" id="desc" placeholder="What does it do, and for whom?">
+<label><input type="checkbox" id="ok"> I am allowed to test this app</label><br><button id="study">Study my project</button></section>
+<section id="room" hidden><h2>Fact sheet</h2><div id="facts"></div><button id="check">Run demo check</button><h2>Pitch outline</h2><pre id="outline"></pre>
+<h2>Pitch room</h2><video id="cam" autoplay muted playsinline hidden></video>
+<select id="visitor"><option>client</option><option>investor</option><option>technical lead</option><option>auditor</option></select>
+<select id="section"><option>Problem</option><option>Demo</option><option>Proof</option><option>Limits</option><option>Next step</option></select>
+<select id="lang"><option value="en-IN">English</option><option value="hi-IN">हिन्दी</option><option value="mr-IN">मराठी</option></select>
+<textarea id="text" rows="5" placeholder="Type your pitch for this section, or use the mic"></textarea>
+<p>The mic uses your browser's speech service, which may send audio to the browser maker's servers. Type if the project is confidential.</p>
+<button id="cambtn">Turn on camera</button> <button id="mic">Start mic</button> <button id="ask">Ask the sharks</button> <button id="rep">Show report</button><pre id="report"></pre></section>
+<script>
+const $=i=>document.getElementById(i),names=['Market','Code','UI/UX','Logic','Security'];let id,rec,last=0,pauses=0,spoken=0,secs=0;
+names.forEach(n=>{const d=document.createElement('div');d.className='s';d.id=n;d.innerHTML='<b>🦈</b>';d.append(n);$('panel').append(d)});
+async function api(path,body){const r=await fetch(path,body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok){$('q').textContent=typeof j.detail=='string'?j.detail:'Check the form fields';throw j}return j}
+function show(p){id=p.id;$('room').hidden=false;$('outline').textContent=p.outline.join('\n');$('facts').replaceChildren(...p.features.map((f,i)=>{const d=document.createElement('div'),s=document.createElement('select');['working','partial','untested','planned'].forEach(v=>s.add(new Option(v)));s.value=f.status;s.onchange=async()=>show(await api(`/api/projects/${id}/feature`,{index:i,status:s.value}));d.append(s,` ${f.name} (${f.evidence})`);return d}));if(!p.features.length)$('facts').textContent='No routes detected. The sharks will still search the code.'}
+$('study').onclick=async()=>{$('q').textContent='Studying your project…';show(await api('/api/projects',{repo:$('repo').value.trim(),url:$('url').value.trim(),description:$('desc').value,consent:$('ok').checked}));$('q').textContent='The panel is ready.'};
+$('check').onclick=async()=>show(await api(`/api/projects/${id}/recheck`,{}));
+$('ask').onclick=async()=>{names.forEach(n=>$(n).classList.remove('on'));$('q').textContent='The sharks are thinking…';const a=await api(`/api/projects/${id}/pitch`,{section:$('section').value,text:$('text').value,visitor:$('visitor').value});if(!a.shark){$('q').textContent='No new doubt. Carry on.';return}$(a.shark)?.classList.add('on');$('q').textContent=a.shark+': '+a.question;const u=new SpeechSynthesisUtterance(a.question);u.lang=$('lang').value;speechSynthesis.speak(u)};
+$('cambtn').onclick=async()=>{if(confirm('Turn on the camera? Video stays on this device and is not saved.')){$('cam').srcObject=await navigator.mediaDevices.getUserMedia({video:true});$('cam').hidden=false}};
+$('mic').onclick=()=>{if(rec){rec.stop();return}const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R){$('q').textContent='No speech input in this browser. Please type.';return}rec=new R();rec.lang=$('lang').value;rec.continuous=true;const start=Date.now();last=start;$('mic').textContent='Stop mic';
+rec.onresult=e=>{const now=Date.now();if(now-last>6000)pauses++;last=now;for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal){const t=e.results[i][0].transcript;$('text').value+=t+' ';spoken+=t.trim().split(/\s+/).length}};
+rec.onend=()=>{secs+=(Date.now()-start)/1000;rec=null;$('mic').textContent='Start mic'};rec.start()};
+$('rep').onclick=async()=>{const p=await api(`/api/projects/${id}/report`),fill=($('text').value.match(/\b(um+|uh+|basically|actually|matlab)\b/gi)||[]).length;
+$('report').textContent=p.questions.map(q=>`${q.shark} (${q.section}): ${q.question}\nEvidence: ${q.evidence}\nBetter answer: ${q.better_answer}`).join('\n\n')+`\n\nDelivery (only on your screen)\nLong pauses: ${pauses}\nFiller words in this box: ${fill}\nWords per minute: ${secs?Math.round(spoken/secs*60):'mic not used'}`};
+</script>
