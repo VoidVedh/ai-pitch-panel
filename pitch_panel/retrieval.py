@@ -122,7 +122,7 @@ def extract_claims_and_terms(
                     CLAIM_EXTRACTOR_SYSTEM,
                     ch,
                     ClaimExtractionResponse,
-                    num_ctx=4096,
+                    num_predict=350,
                     max_retries=1,
                 )
             if isinstance(res, dict):

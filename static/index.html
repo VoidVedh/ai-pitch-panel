@@ -383,6 +383,24 @@
             </div>
           </form>
 
+          <div id="active-question-box" class="card" style="background: var(--bg);" hidden>
+            <h3 id="aq-title"></h3>
+            <p id="aq-question" style="font-size: 1.05rem;"></p>
+            <p id="aq-evidence" class="hint"></p>
+            <form id="answer-form">
+              <div class="field">
+                <label for="answer-input" id="answer-label">Your answer to the shark</label>
+                <textarea id="answer-input" rows="3" placeholder="Answer using real code, architecture, or honest roadmap boundaries"></textarea>
+              </div>
+              <button type="submit" id="answer-submit">Submit answer</button>
+            </form>
+            <div id="aq-feedback" class="transcript-item" hidden></div>
+            <details id="deliberation-details" style="margin-top: .75rem;" hidden>
+              <summary>Five-shark independent deliberation</summary>
+              <div id="deliberation-list" class="hint" style="margin-top: .4rem;"></div>
+            </details>
+          </div>
+
           <div id="section-transcript" style="margin-top: 1rem;"></div>
           <pre id="report" hidden></pre>
         </div>

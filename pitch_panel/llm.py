@@ -69,23 +69,22 @@ def _post_ollama_chat(
     model: str,
     ollama_url: str,
     num_ctx: int,
+    num_predict: int = 320,
     json_schema: dict[str, Any] | None = None,
     timeout: float = 180.0,
 ) -> str:
+    del json_schema  # Use fast format="json" on Ollama; enforce strict Pydantic schema + retry in Python.
     url = f"{ollama_url.rstrip('/')}/api/chat"
     payload: dict[str, Any] = {
         "model": model,
         "stream": False,
-        "format": json_schema if json_schema is not None else "json",
-        "options": {"num_ctx": num_ctx, "temperature": 0.2},
+        "keep_alive": "10m",
+        "format": "json",
+        "options": {"num_ctx": num_ctx, "num_predict": num_predict, "temperature": 0.2},
         "messages": messages,
     }
     try:
         r = httpx.post(url, json=payload, timeout=timeout)
-        if r.status_code == 400 and json_schema is not None:
-            # Older Ollama versions only accept format="json"
-            payload["format"] = "json"
-            r = httpx.post(url, json=payload, timeout=timeout)
         r.raise_for_status()
         body = r.json()
         content = body["message"]["content"]
@@ -111,13 +110,15 @@ def call_ollama_structured(
     *,
     model: str | None = None,
     ollama_url: str | None = None,
-    num_ctx: int = 8192,
+    num_ctx: int | None = None,
+    num_predict: int = 320,
     max_retries: int = 1,
     transport_fn=None,
 ) -> T:
     """Call Ollama, validate output against strict Pydantic schema, retry once on error, or fail clearly."""
     active_model = model or os.getenv("MODEL", DEFAULT_MODEL)
     active_url = ollama_url or os.getenv("OLLAMA_URL", OLLAMA_URL)
+    active_ctx = num_ctx if num_ctx is not None else int(os.getenv("NUM_CTX", "4096"))
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -127,13 +128,14 @@ def call_ollama_structured(
 
     for attempt in range(max_retries + 1):
         if transport_fn is not None:
-            raw_content = transport_fn(messages, json_schema=json_schema, num_ctx=num_ctx)
+            raw_content = transport_fn(messages, json_schema=json_schema, num_ctx=active_ctx)
         else:
             raw_content = _post_ollama_chat(
                 messages,
                 model=active_model,
                 ollama_url=active_url,
-                num_ctx=num_ctx,
+                num_ctx=active_ctx,
+                num_predict=num_predict,
                 json_schema=json_schema,
             )
 

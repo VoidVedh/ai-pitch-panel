@@ -47,6 +47,7 @@ from pitch_panel.db import (
     record_question,
     save_new_project,
     update_project_fields,
+    update_question_answer,
 )
 from pitch_panel.explorer import (
     delete_project_screenshots,
@@ -56,6 +57,7 @@ from pitch_panel.explorer import (
 from pitch_panel.indexer import delete_project_index, index_project_code
 from pitch_panel.jobs import get_job, list_user_jobs, submit_background_job
 from pitch_panel.llm import SharkQuestionResponse, call_ollama_structured
+from pitch_panel.panel import evaluate_employee_answer, run_panel_turn
 from pitch_panel.repo import read_repo_snapshot, validate_repo_url
 from pitch_panel.retrieval import retrieve_code_evidence
 from pitch_panel.routes_detector import detect_routes
@@ -63,7 +65,7 @@ from pitch_panel.security import check_url as _sec_check_url, redact
 
 OLLAMA = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL = os.getenv("MODEL", "qwen2.5:7b")
-NUM_CTX = int(os.getenv("NUM_CTX", str(DEFAULT_NUM_CTX)))
+NUM_CTX = int(os.getenv("NUM_CTX", "4096"))
 ALLOWED: set[str] = set(filter(None, (h.strip() for h in os.getenv("ALLOWED_HOSTS", "").split(","))))
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -189,6 +191,10 @@ class DraftSaveRequest(BaseModel):
 class NewAttemptRequest(BaseModel):
     visitor: str = "client"
     language: str = "en-IN"
+
+
+class AnswerQuestionRequest(BaseModel):
+    answer: str = Field(..., min_length=1, max_length=4000)
 
 
 # ---------------- Helpers ----------------
@@ -585,30 +591,24 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
         if len(asked_in_section) >= 2:
             return {"shark": None, "reason": "Maximum of 2 questions reached for this section."}
 
-        code_chunks, claims_res = retrieve_code_evidence(p.get("files", {}), clean_pitch, project_id=pid)
-        system_prompt = SYSTEM.format(visitor=visitor)
         already_asked = [q["question"] for q in attempt_questions]
 
-        user_payload, budget_stats = build_budgeted_payload(
-            system_prompt,
-            features=p.get("features", []),
-            code_snippets=code_chunks,
-            already_asked=already_asked,
-            pitch_text=clean_pitch,
-            extra_fields={
-                "section": x.section,
-                "commit_match": p.get("commit_match", "untested"),
-                "extracted_claims": [c.model_dump() for c in claims_res.claims],
-            },
-            num_ctx=NUM_CTX,
-            reserved_response=DEFAULT_RESERVED_RESPONSE,
-        )
-
-        raw_answer = ask_model(system_prompt, user_payload)
         try:
-            validated = SharkQuestionResponse.model_validate(raw_answer)
+            panel_out = run_panel_turn(
+                project_id=pid,
+                visitor=visitor,
+                section=x.section,
+                pitch_text=clean_pitch,
+                files=p.get("files", {}),
+                features=p.get("features", []),
+                already_asked=already_asked,
+                commit_match=p.get("commit_match", "untested"),
+                secret_findings_count=len(p.get("secret_findings", [])),
+            )
+        except HTTPException:
+            raise
         except Exception as exc:
-            raise HTTPException(502, f"AI model returned an invalid question payload: {exc}") from exc
+            raise HTTPException(502, f"Panel evaluation failed: {exc}") from exc
 
         record_pitch_turn(
             attempt_id=attempt_id,
@@ -616,17 +616,20 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
             section=x.section,
             visitor=visitor,
             text=clean_pitch,
-            detected_language=claims_res.detected_language,
+            detected_language=panel_out.get("detected_language", "en"),
         )
         drafts = p.get("drafts", {})
         drafts[x.section] = ""
         update_project_fields(pid, drafts=drafts)
 
-        if validated.shark is None or not validated.question:
-            return {"shark": None, "reason": "No new doubt for this pitch turn.", "budget": budget_stats}
-
-        if validated.question in already_asked:
-            return {"shark": None, "reason": "Skipped duplicate question.", "budget": budget_stats}
+        winner = panel_out.get("winner")
+        if not winner or not winner.get("shark") or not winner.get("question"):
+            return {
+                "shark": None,
+                "reason": panel_out.get("moderator_reason") or "No new doubt for this pitch turn.",
+                "deliberation": panel_out.get("deliberation", []),
+                "claim_comparisons": panel_out.get("claim_comparisons", []),
+            }
 
         fresh = _load_owned_project(pid, user)
         asked_now = [
@@ -641,19 +644,123 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
             project_id=pid,
             section=x.section,
             visitor=visitor,
-            shark=validated.shark,
-            claim=validated.claim,
-            evidence=validated.evidence,
-            question=validated.question,
-            better_answer=validated.better_answer,
+            shark=winner["shark"],
+            claim=winner["claim"],
+            evidence=winner["evidence"],
+            question=winner["question"],
+            better_answer=winner["better_answer"],
         )
-        entry = validated.model_dump()
-        entry["id"] = qid
-        entry["attempt_id"] = attempt_id
-        entry["section"] = x.section
-        entry["visitor"] = visitor
-        entry["budget"] = budget_stats
-        return entry
+        return {
+            "id": qid,
+            "attempt_id": attempt_id,
+            "section": x.section,
+            "visitor": visitor,
+            "shark": winner["shark"],
+            "claim": winner["claim"],
+            "evidence": winner["evidence"],
+            "question": winner["question"],
+            "better_answer": winner["better_answer"],
+            "moderator_reason": panel_out.get("moderator_reason", ""),
+            "deliberation": panel_out.get("deliberation", []),
+            "claim_comparisons": panel_out.get("claim_comparisons", []),
+        }
+
+
+@app.post("/api/projects/{pid}/questions/{qid}/answer", dependencies=[Depends(rate_limit("pitch", 30, 60))])
+def api_answer_question(
+    pid: str,
+    qid: str,
+    x: AnswerQuestionRequest,
+    user: dict[str, Any] = Depends(require_csrf),
+):
+    p = _load_owned_project(pid, user)
+    target_q = next((q for q in p["questions"] if q["id"] == qid), None)
+    if target_q is None:
+        raise HTTPException(404, "Question not found.")
+    if target_q.get("employee_answer"):
+        raise HTTPException(400, "This question has already been answered.")
+
+    clean_ans = redact(x.answer.strip())
+    if not clean_ans:
+        raise HTTPException(400, "Answer cannot be empty.")
+
+    eval_res = evaluate_employee_answer(
+        shark=target_q["shark"],
+        visitor=target_q.get("visitor", "client"),
+        original_question=target_q["question"],
+        original_claim=target_q["claim"],
+        original_evidence=target_q["evidence"],
+        employee_answer=clean_ans,
+        allow_followup=True,
+        files=p.get("files", {}),
+        features=p.get("features", []),
+        project_id=pid,
+    )
+    update_question_answer(
+        qid,
+        employee_answer=clean_ans,
+        answer_verdict=eval_res.verdict,
+        answer_feedback=eval_res.feedback,
+        followup_question=eval_res.followup_question if eval_res.needs_followup else "",
+    )
+    return {
+        "question_id": qid,
+        "shark": target_q["shark"],
+        "verdict": eval_res.verdict,
+        "feedback": eval_res.feedback,
+        "better_answer": eval_res.better_answer,
+        "needs_followup": eval_res.needs_followup,
+        "followup_question": eval_res.followup_question,
+    }
+
+
+@app.post("/api/projects/{pid}/questions/{qid}/followup", dependencies=[Depends(rate_limit("pitch", 30, 60))])
+def api_answer_followup(
+    pid: str,
+    qid: str,
+    x: AnswerQuestionRequest,
+    user: dict[str, Any] = Depends(require_csrf),
+):
+    p = _load_owned_project(pid, user)
+    target_q = next((q for q in p["questions"] if q["id"] == qid), None)
+    if target_q is None:
+        raise HTTPException(404, "Question not found.")
+    if not target_q.get("followup_question"):
+        raise HTTPException(400, "No follow-up question was asked for this item.")
+    if target_q.get("followup_answer"):
+        raise HTTPException(400, "Only one follow-up answer is allowed per question.")
+
+    clean_ans = redact(x.answer.strip())
+    if not clean_ans:
+        raise HTTPException(400, "Follow-up answer cannot be empty.")
+
+    eval_res = evaluate_employee_answer(
+        shark=target_q["shark"],
+        visitor=target_q.get("visitor", "client"),
+        original_question=target_q["followup_question"],
+        original_claim=target_q["claim"],
+        original_evidence=target_q["evidence"],
+        employee_answer=clean_ans,
+        allow_followup=False,
+        files=p.get("files", {}),
+        features=p.get("features", []),
+        project_id=pid,
+    )
+    update_question_answer(
+        qid,
+        followup_answer=clean_ans,
+        followup_verdict=eval_res.verdict,
+        followup_feedback=eval_res.feedback,
+    )
+    return {
+        "question_id": qid,
+        "shark": target_q["shark"],
+        "verdict": eval_res.verdict,
+        "feedback": eval_res.feedback,
+        "better_answer": eval_res.better_answer,
+        "needs_followup": False,
+        "followup_question": "",
+    }
 
 
 @app.get("/api/projects/{pid}/report")

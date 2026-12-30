@@ -379,23 +379,24 @@ def test_two_questions_per_section_and_concurrency_safe(isolated_db, monkeypatch
     pid = proj["id"]
     counter = {"n": 0}
 
-    def slow_model(system, user_payload):
+    def slow_panel(**kwargs):
         time.sleep(0.04)
         counter["n"] += 1
         return {
-            "shark": "Code",
-            "claim": f"claim {counter['n']}",
-            "evidence": "app.py:1",
-            "question": f"unique question {counter['n']}?",
-            "better_answer": "Provide code evidence.",
+            "winner": {
+                "shark": "Code",
+                "claim": f"claim {counter['n']}",
+                "evidence": "app.py:1",
+                "question": f"unique question {counter['n']}?",
+                "better_answer": "Provide code evidence.",
+            },
+            "moderator_reason": "highest severity",
+            "deliberation": [],
+            "claim_comparisons": [],
+            "detected_language": "en",
         }
 
-    monkeypatch.setattr(app, "ask_model", slow_model)
-    monkeypatch.setattr(
-        app,
-        "retrieve_code_evidence",
-        lambda files, text, **kw: ([], ClaimExtractionResponse(detected_language="en", claims=[])),
-    )
+    monkeypatch.setattr(app, "run_panel_turn", slow_panel)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         futs = [
@@ -437,18 +438,19 @@ def test_section_drafts_saved_separately_and_cleared_on_submit(isolated_db, monk
 
     monkeypatch.setattr(
         app,
-        "retrieve_code_evidence",
-        lambda files, text, **kw: ([], ClaimExtractionResponse(detected_language="en", claims=[])),
-    )
-    monkeypatch.setattr(
-        app,
-        "ask_model",
-        lambda *a: {
-            "shark": "Logic",
-            "claim": "Problem text",
-            "evidence": "untested",
-            "question": "How often do users encounter this?",
-            "better_answer": "Share measured frequency.",
+        "run_panel_turn",
+        lambda **kw: {
+            "winner": {
+                "shark": "Logic",
+                "claim": "Problem text",
+                "evidence": "untested",
+                "question": "How often do users encounter this?",
+                "better_answer": "Share measured frequency.",
+            },
+            "moderator_reason": "only doubt",
+            "deliberation": [],
+            "claim_comparisons": [],
+            "detected_language": "en",
         },
     )
     app.pitch(pid, app.Pitch(section="Problem", text="Problem text"), user)

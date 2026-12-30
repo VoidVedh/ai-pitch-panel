@@ -12,6 +12,7 @@ let currentUser = null;
 let csrfToken = null;
 let projectId = null;
 let currentProject = null;
+let activeQuestion = null;
 let currentSection = 'Problem';
 let spokenWords = 0;
 let micActive = false;
@@ -408,8 +409,86 @@ function renderTranscript(project) {
     ev.className = 'hint';
     ev.textContent = `Evidence: ${q.evidence}`;
     div.append(meta, body, ev);
+
+    if (q.employee_answer) {
+      const aDiv = document.createElement('div');
+      aDiv.style.marginTop = '.35rem';
+      aDiv.textContent = `Your answer: ${q.employee_answer} — Verdict: ${q.answer_verdict || 'reviewed'}`;
+      div.append(aDiv);
+      if (q.answer_feedback) {
+        const fb = document.createElement('div');
+        fb.className = 'hint';
+        fb.textContent = `Coach feedback: ${q.answer_feedback}`;
+        div.append(fb);
+      }
+    }
+    if (q.followup_question) {
+      const fq = document.createElement('div');
+      fq.style.marginTop = '.35rem';
+      fq.textContent = `Follow-up (${q.shark}): ${q.followup_question}`;
+      div.append(fq);
+      if (q.followup_answer) {
+        const fa = document.createElement('div');
+        fa.className = 'hint';
+        fa.textContent = `Your follow-up: ${q.followup_answer} — Verdict: ${q.followup_verdict || 'reviewed'}`;
+        div.append(fa);
+      }
+    }
     container.append(div);
   });
+}
+
+function renderActiveQuestion(qObj, deliberation = null, modReason = '') {
+  const box = $('active-question-box');
+  if (!qObj || !qObj.id) {
+    activeQuestion = null;
+    box.hidden = true;
+    return;
+  }
+  activeQuestion = qObj;
+  box.hidden = false;
+  const isFollowupStage = Boolean(qObj.employee_answer && qObj.followup_question && !qObj.followup_answer);
+  const isDone = Boolean(qObj.employee_answer && (!qObj.followup_question || qObj.followup_answer));
+
+  $('aq-title').textContent = isFollowupStage
+    ? `${qObj.shark} Shark — Follow-up Question`
+    : `${qObj.shark} Shark (${qObj.section})`;
+  $('aq-question').textContent = isFollowupStage ? qObj.followup_question : qObj.question;
+  $('aq-evidence').textContent = `Cited evidence: ${qObj.evidence}` + (modReason ? ` · Moderator: ${modReason}` : '');
+  $('answer-label').textContent = isFollowupStage ? 'Your follow-up answer (final round)' : 'Your answer to the shark';
+  $('answer-form').hidden = isDone;
+  $('answer-input').value = '';
+
+  const fbBox = $('aq-feedback');
+  if (qObj.answer_feedback || qObj.followup_feedback) {
+    fbBox.hidden = false;
+    const parts = [];
+    if (qObj.answer_verdict) {
+      parts.push(`Answer verdict: ${qObj.answer_verdict.toUpperCase()} — ${qObj.answer_feedback}`);
+    }
+    if (qObj.followup_verdict) {
+      parts.push(`Follow-up verdict: ${qObj.followup_verdict.toUpperCase()} — ${qObj.followup_feedback}`);
+    }
+    if (qObj.better_answer) {
+      parts.push(`Stronger phrasing: ${qObj.better_answer}`);
+    }
+    fbBox.textContent = parts.join('\n');
+  } else {
+    fbBox.hidden = true;
+  }
+
+  if (Array.isArray(deliberation) && deliberation.length) {
+    $('deliberation-details').hidden = false;
+    const list = $('deliberation-list');
+    list.replaceChildren();
+    deliberation.forEach((d) => {
+      const p = document.createElement('div');
+      p.textContent = d.has_doubt
+        ? `${d.shark} (severity ${d.severity}/10): ${d.question} [${d.evidence}]`
+        : `${d.shark}: No doubt raised.`;
+      list.append(p);
+    });
+  }
 }
 
 function renderProject(p) {
@@ -673,15 +752,45 @@ $('pitch-form').addEventListener('submit', async (e) => {
     await loadProjectsList();
 
     if (!ans.shark) {
+      renderActiveQuestion(null);
       setStatus(ans.reason || 'No new doubt. Carry on to the next section.', false);
       return;
     }
     $(`shark-${ans.shark}`)?.classList.add('on');
+    renderActiveQuestion(ans, ans.deliberation, ans.moderator_reason);
     setStatus(`${ans.shark}: ${ans.question}`, false);
     if ('speechSynthesis' in window) {
       const utt = new SpeechSynthesisUtterance(ans.question);
       utt.lang = $('lang').value;
       window.speechSynthesis.speak(utt);
+    }
+  });
+});
+
+$('answer-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!projectId || !activeQuestion?.id) return;
+  const text = $('answer-input').value.trim();
+  if (!text) {
+    showError('Enter your answer before submitting.');
+    return;
+  }
+  const isFollowup = Boolean(activeQuestion.employee_answer && activeQuestion.followup_question && !activeQuestion.followup_answer);
+  const endpoint = isFollowup
+    ? `/api/projects/${projectId}/questions/${activeQuestion.id}/followup`
+    : `/api/projects/${projectId}/questions/${activeQuestion.id}/answer`;
+
+  await withLoading($('answer-submit'), 'Evaluating answer…', async () => {
+    setStatus(`${activeQuestion.shark} Shark is evaluating your answer against evidence…`, true);
+    const res = await api(endpoint, { method: 'POST', body: { answer: text } });
+    const refreshed = await api(`/api/projects/${projectId}/report`);
+    renderProject(refreshed);
+    const updatedQ = (refreshed.questions || []).find((q) => q.id === activeQuestion.id) || activeQuestion;
+    renderActiveQuestion(updatedQ);
+    if (res.needs_followup && res.followup_question) {
+      setStatus(`${res.shark} follow-up: ${res.followup_question}`, false);
+    } else {
+      setStatus(`Answer rated ${res.verdict.toUpperCase()}. ${res.feedback}`, false);
     }
   });
 });

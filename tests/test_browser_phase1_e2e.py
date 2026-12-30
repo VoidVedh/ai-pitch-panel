@@ -150,7 +150,7 @@ def test_phase1_and_phase2_browser_flow_with_real_ollama():
                 page.select_option("#section", "Problem")
                 assert page.input_value("#text") == "Teams lose track of internal tasks."
 
-                # 6. Pure Devanagari pitch with REAL Ollama
+                # 6. Pure Devanagari pitch with REAL Ollama 5-shark panel + moderator
                 page.select_option("#section", "Demo")
                 page.select_option("#lang", "hi-IN")
                 hindi_pitch = (
@@ -163,10 +163,21 @@ def test_phase1_and_phase2_browser_flow_with_real_ollama():
 
                 page.wait_for_function(
                     "() => !document.getElementById('ask').disabled",
-                    timeout=120000,
+                    timeout=180000,
                 )
                 assert page.is_hidden("#error-banner"), f"Unexpected UI error: {page.text_content('#error-text')}"
                 assert page.input_value("#text") == ""
+
+                # If a shark asked a question, verify the Answer box works with real Ollama too!
+                if not page.is_hidden("#active-question-box"):
+                    page.fill("#answer-input", "रिपोर्ट सारांश अभी partial है और बिलिंग हमारी next sprint roadmap में है।")
+                    page.click("#answer-submit")
+                    page.wait_for_function(
+                        "() => !document.getElementById('answer-submit').disabled",
+                        timeout=120000,
+                    )
+                    assert page.is_hidden("#error-banner"), f"Answer error: {page.text_content('#error-text')}"
+                    assert not page.is_hidden("#aq-feedback")
 
                 # 7. Reload page -> verify SQLite session & saved project history persist!
                 page.reload(wait_until="networkidle")
@@ -186,7 +197,10 @@ def test_phase1_and_phase2_browser_flow_with_real_ollama():
                 assert page_errors == [], f"Uncaught page errors: {page_errors}"
                 browser.close()
         finally:
-            main_proc.terminate()
-            sample_proc.terminate()
-            main_proc.wait(timeout=5)
-            sample_proc.wait(timeout=5)
+            for proc in (main_proc, sample_proc):
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
