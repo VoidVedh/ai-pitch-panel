@@ -1,36 +1,810 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Pitch Panel</title>
-<style>
-body{font:16px/1.5 system-ui,sans-serif;background:#0f2a33;color:#eaf4f4;max-width:60rem;margin:auto;padding:1rem}
-h1{font-family:Georgia,serif}#panel{display:grid;grid-template-columns:repeat(5,1fr);gap:.4rem;text-align:center;font-size:.8rem}
-.s{padding:.6rem 0;border-bottom:4px solid #2b5866}.s b{display:block;font-size:2rem}.s.on{background:#ffb627;color:#14252b}
-input,textarea,select,button{font:inherit;padding:.5rem;margin:.25rem 0;border-radius:4px;border:1px solid #5b8793}
-input[type=text],textarea{width:100%;box-sizing:border-box}button{background:#ffb627;color:#14252b;cursor:pointer}
-video{width:12rem;float:right}#q{font-size:1.2rem}pre{white-space:pre-wrap}section{margin:1.5rem 0}
-</style>
-<h1>AI Pitch Panel</h1><div id="panel"></div><p id="q" aria-live="polite">Submit a project to meet your panel.</p>
-<section><input type="text" id="repo" placeholder="GitHub repository URL"><input type="text" id="url" placeholder="Live app URL">
-<input type="text" id="desc" placeholder="What does it do, and for whom?">
-<label><input type="checkbox" id="ok"> I am allowed to test this app</label><br><button id="study">Study my project</button></section>
-<section id="room" hidden><h2>Fact sheet</h2><div id="facts"></div><button id="check">Run demo check</button><h2>Pitch outline</h2><pre id="outline"></pre>
-<h2>Pitch room</h2><video id="cam" autoplay muted playsinline hidden></video>
-<select id="visitor"><option>client</option><option>investor</option><option>technical lead</option><option>auditor</option></select>
-<select id="section"><option>Problem</option><option>Demo</option><option>Proof</option><option>Limits</option><option>Next step</option></select>
-<select id="lang"><option value="en-IN">English</option><option value="hi-IN">हिन्दी</option><option value="mr-IN">मराठी</option></select>
-<textarea id="text" rows="5" placeholder="Type your pitch for this section, or use the mic"></textarea>
-<p>The mic uses your browser's speech service, which may send audio to the browser maker's servers. Type if the project is confidential.</p>
-<button id="cambtn">Turn on camera</button> <button id="mic">Start mic</button> <button id="ask">Ask the sharks</button> <button id="rep">Show report</button><pre id="report"></pre></section>
-<script>
-const $=i=>document.getElementById(i),names=['Market','Code','UI/UX','Logic','Security'];let id,rec,last=0,pauses=0,spoken=0,secs=0;
-names.forEach(n=>{const d=document.createElement('div');d.className='s';d.id=n;d.innerHTML='<b>🦈</b>';d.append(n);$('panel').append(d)});
-async function api(path,body){const r=await fetch(path,body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok){$('q').textContent=typeof j.detail=='string'?j.detail:'Check the form fields';throw j}return j}
-function show(p){id=p.id;$('room').hidden=false;$('outline').textContent=p.outline.join('\n');$('facts').replaceChildren(...p.features.map((f,i)=>{const d=document.createElement('div'),s=document.createElement('select');['working','partial','untested','planned'].forEach(v=>s.add(new Option(v)));s.value=f.status;s.onchange=async()=>show(await api(`/api/projects/${id}/feature`,{index:i,status:s.value}));d.append(s,` ${f.name} (${f.evidence})`);return d}));if(!p.features.length)$('facts').textContent='No routes detected. The sharks will still search the code.'}
-$('study').onclick=async()=>{$('q').textContent='Studying your project…';show(await api('/api/projects',{repo:$('repo').value.trim(),url:$('url').value.trim(),description:$('desc').value,consent:$('ok').checked}));$('q').textContent='The panel is ready.'};
-$('check').onclick=async()=>show(await api(`/api/projects/${id}/recheck`,{}));
-$('ask').onclick=async()=>{names.forEach(n=>$(n).classList.remove('on'));$('q').textContent='The sharks are thinking…';const a=await api(`/api/projects/${id}/pitch`,{section:$('section').value,text:$('text').value,visitor:$('visitor').value});if(!a.shark){$('q').textContent='No new doubt. Carry on.';return}$(a.shark)?.classList.add('on');$('q').textContent=a.shark+': '+a.question;const u=new SpeechSynthesisUtterance(a.question);u.lang=$('lang').value;speechSynthesis.speak(u)};
-$('cambtn').onclick=async()=>{if(confirm('Turn on the camera? Video stays on this device and is not saved.')){$('cam').srcObject=await navigator.mediaDevices.getUserMedia({video:true});$('cam').hidden=false}};
-$('mic').onclick=()=>{if(rec){rec.stop();return}const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R){$('q').textContent='No speech input in this browser. Please type.';return}rec=new R();rec.lang=$('lang').value;rec.continuous=true;const start=Date.now();last=start;$('mic').textContent='Stop mic';
-rec.onresult=e=>{const now=Date.now();if(now-last>6000)pauses++;last=now;for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal){const t=e.results[i][0].transcript;$('text').value+=t+' ';spoken+=t.trim().split(/\s+/).length}};
-rec.onend=()=>{secs+=(Date.now()-start)/1000;rec=null;$('mic').textContent='Start mic'};rec.start()};
-$('rep').onclick=async()=>{const p=await api(`/api/projects/${id}/report`),fill=($('text').value.match(/\b(um+|uh+|basically|actually|matlab)\b/gi)||[]).length;
-$('report').textContent=p.questions.map(q=>`${q.shark} (${q.section}): ${q.question}\nEvidence: ${q.evidence}\nBetter answer: ${q.better_answer}`).join('\n\n')+`\n\nDelivery (only on your screen)\nLong pauses: ${pauses}\nFiller words in this box: ${fill}\nWords per minute: ${secs?Math.round(spoken/secs*60):'mic not used'}`};
-</script>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI Pitch Panel — Rehearsal Coach</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f242c;
+      --surface: #16333e;
+      --surface-alt: #1d414f;
+      --text: #edf6f6;
+      --muted: #b4cfd6;
+      --accent: #ffb627;
+      --accent-text: #102026;
+      --border: #3d6c7a;
+      --danger: #ff6b6b;
+      --danger-bg: #3b191d;
+      --ok: #5be09d;
+      --warn: #ffd166;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font: 16px/1.55 system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 64rem;
+      margin: 0 auto;
+      padding: 1.25rem;
+    }
+    .skip-link {
+      position: absolute;
+      inset-inline-start: 1rem;
+      inset-block-start: -4rem;
+      background: var(--accent);
+      color: var(--accent-text);
+      padding: .5rem 1rem;
+      border-radius: 4px;
+      font-weight: 600;
+      text-decoration: none;
+      z-index: 100;
+    }
+    .skip-link:focus { inset-block-start: 1rem; }
+    h1, h2, h3 { font-family: Georgia, serif; margin-block: .6rem; }
+    #panel {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: .5rem;
+      text-align: center;
+      font-size: .85rem;
+      margin-block: 1rem;
+    }
+    .shark {
+      padding: .75rem .25rem;
+      background: var(--surface);
+      border-radius: 8px;
+      border-bottom: 4px solid var(--border);
+      transition: background .15s ease;
+    }
+    .shark .avatar { display: block; font-size: 1.8rem; }
+    .shark.on { background: var(--accent); color: var(--accent-text); border-bottom-color: #fff; font-weight: 700; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+      margin-block: 1rem;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: .25rem;
+      margin-block-end: .9rem;
+    }
+    label { font-weight: 600; font-size: .95rem; }
+    .hint { color: var(--muted); font-size: .85rem; }
+    input[type="text"], input[type="url"], textarea, select {
+      font: inherit;
+      font-size: max(1rem, 1em);
+      padding: .6rem .75rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      width: 100%;
+      min-height: 44px;
+    }
+    textarea { resize: vertical; }
+    input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+    button {
+      font: inherit;
+      font-weight: 600;
+      padding: .6rem 1rem;
+      min-height: 44px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: var(--accent);
+      color: var(--accent-text);
+      cursor: pointer;
+    }
+    button.secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    button:disabled {
+      opacity: .55;
+      cursor: not-allowed;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
+    .error-banner {
+      background: var(--danger-bg);
+      border: 1px solid var(--danger);
+      color: #ffd7d7;
+      border-radius: 8px;
+      padding: .75rem 1rem;
+      margin-block: .75rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+    }
+    .error-banner[hidden] { display: none; }
+    #status-bar {
+      background: var(--surface-alt);
+      border-left: 4px solid var(--accent);
+      padding: .75rem 1rem;
+      border-radius: 6px;
+      font-size: 1.05rem;
+      margin-block: .75rem;
+    }
+    progress { width: 100%; height: 8px; margin-block: .5rem; accent-color: var(--accent); }
+    .fact-row {
+      display: grid;
+      grid-template-columns: auto auto 1fr;
+      gap: .6rem;
+      align-items: center;
+      padding: .5rem 0;
+      border-bottom: 1px solid rgba(255,255,255,.08);
+    }
+    .fact-row select { width: auto; min-width: 8.5rem; min-height: 36px; padding: .3rem .5rem; }
+    .badge {
+      display: inline-block;
+      font-size: .75rem;
+      padding: .15rem .45rem;
+      border-radius: 999px;
+      margin-inline-start: .4rem;
+      font-weight: 600;
+    }
+    .badge-warn { background: #4f3a10; color: var(--warn); }
+    .badge-safe { background: #143f2d; color: var(--ok); }
+    .badge-muted { background: #263d46; color: var(--muted); }
+    .checkbox-inline { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
+    .checkbox-inline input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
+    video { width: 13rem; border-radius: 8px; border: 1px solid var(--border); float: right; margin: 0 0 .75rem .75rem; }
+    pre { white-space: pre-wrap; background: var(--bg); padding: .85rem; border-radius: 8px; border: 1px solid var(--border); }
+    .transcript-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: .65rem .85rem;
+      margin-block: .5rem;
+    }
+    dialog {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      max-width: 28rem;
+      padding: 1.25rem;
+    }
+    dialog:modal { overscroll-behavior: contain; }
+    dialog::backdrop { background: rgba(0, 0, 0, .65); overflow: hidden; overscroll-behavior: contain; }
+    @media (max-width: 640px) {
+      #panel { grid-template-columns: repeat(2, 1fr); }
+      .fact-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header>
+    <h1>AI Pitch Panel</h1>
+    <div id="panel" aria-label="Five AI Sharks"></div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-text"></span>
+      <button type="button" id="dismiss-error" class="secondary">Dismiss</button>
+    </div>
+
+    <div id="status-bar" role="status" aria-live="polite">
+      <span id="q">Submit a project to meet your panel.</span>
+      <progress id="loading-bar" hidden aria-label="Working"></progress>
+    </div>
+
+    <section class="card" aria-labelledby="submit-heading">
+      <h2 id="submit-heading">1. Submit project</h2>
+      <form id="project-form" aria-labelledby="submit-heading">
+        <div class="field">
+          <label for="repo">GitHub repository URL</label>
+          <span id="repo-hint" class="hint">Format: https://github.com/owner/repo</span>
+          <input type="url" id="repo" name="repo" aria-describedby="repo-hint" placeholder="https://github.com/owner/repo" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="url">Live app URL</label>
+          <span id="url-hint" class="hint">Must be on an allowlisted host. Routes are NOT probed until you approve them.</span>
+          <input type="url" id="url" name="url" aria-describedby="url-hint" placeholder="http://127.0.0.1:8001" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="desc">What does it do, and for whom?</label>
+          <input type="text" id="desc" name="desc" placeholder="Describe the product and target users" required>
+        </div>
+        <div class="field">
+          <label class="checkbox-inline" for="ok">
+            <input type="checkbox" id="ok" name="ok" required>
+            <span>I am allowed to test this app</span>
+          </label>
+        </div>
+        <button type="submit" id="study">Study my project</button>
+      </form>
+    </section>
+
+    <section id="room" hidden>
+      <div class="card">
+        <h2>2. Fact sheet &amp; route approval</h2>
+        <p class="hint">
+          No live endpoints are probed automatically. Select only read-only GET routes you approve for testing, then click <strong>Run demo check</strong>.
+        </p>
+        <p id="secret-summary" class="hint"></p>
+        <div class="row" style="margin-block: .6rem;">
+          <button type="button" id="select-safe" class="secondary">Select safe GET routes</button>
+          <button type="button" id="clear-selection" class="secondary">Clear selection</button>
+          <button type="button" id="check">Run demo check</button>
+        </div>
+        <div id="facts"></div>
+      </div>
+
+      <div class="card">
+        <h2>3. Pitch outline</h2>
+        <pre id="outline"></pre>
+      </div>
+
+      <div class="card">
+        <h2>4. Pitch room</h2>
+        <video id="cam" autoplay muted playsinline hidden aria-label="Local camera preview"></video>
+        <form id="pitch-form">
+          <div class="grid-3">
+            <div class="field">
+              <label for="visitor">Visitor type</label>
+              <select id="visitor" name="visitor">
+                <option value="client">Client</option>
+                <option value="investor">Investor</option>
+                <option value="technical lead">Technical lead</option>
+                <option value="auditor">Auditor</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="section">Pitch section</label>
+              <select id="section" name="section">
+                <option value="Problem">Problem</option>
+                <option value="Demo">Demo</option>
+                <option value="Proof">Proof</option>
+                <option value="Limits">Limits</option>
+                <option value="Next step">Next step</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lang">Language</label>
+              <select id="lang" name="lang">
+                <option value="en-IN">English</option>
+                <option value="hi-IN">हिन्दी (Hindi)</option>
+                <option value="mr-IN">मराठी (Marathi)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="text">Your pitch for <span id="active-section-label">Problem</span></label>
+            <span id="pitch-hint" class="hint">Drafts are saved automatically per section and cleared when switching or after submitting.</span>
+            <textarea id="text" name="text" rows="5" aria-describedby="pitch-hint" placeholder="Type your pitch for this section, or use the mic"></textarea>
+            <div id="interim-text" class="hint" aria-live="off"></div>
+          </div>
+
+          <p class="hint">
+            Notice: browser mic speech recognition may send audio to the browser vendor's servers. Type if the project is confidential (local server STT comes in Phase 5).
+          </p>
+
+          <div class="row">
+            <button type="button" id="cambtn" class="secondary">Turn on camera</button>
+            <button type="button" id="mic" class="secondary" aria-pressed="false">Start mic</button>
+            <button type="submit" id="ask">Ask the sharks</button>
+            <button type="button" id="rep" class="secondary">Show report</button>
+          </div>
+        </form>
+
+        <div id="section-transcript" style="margin-top: 1rem;"></div>
+        <pre id="report" hidden></pre>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="camera-consent-dialog" aria-labelledby="cam-dialog-title">
+    <h1 id="cam-dialog-title" style="font-size:1.25rem;">Turn on camera preview?</h1>
+    <p>Video stays on this device and is never uploaded or stored. No emotion detection is performed.</p>
+    <form method="dialog" class="row" style="justify-content: flex-end; margin-top: 1rem;">
+      <button value="cancel" class="secondary" autofocus>Cancel</button>
+      <button value="confirm">Allow camera</button>
+    </form>
+  </dialog>
+
+  <script type="module">
+    import { AudioPauseTracker, ResilientSpeechController, SectionDraftStore } from '/static/js/audio_metrics.js';
+
+    const $ = (id) => document.getElementById(id);
+    const SHARK_NAMES = ['Market', 'Code', 'UI/UX', 'Logic', 'Security'];
+
+    let projectId = null;
+    let currentProject = null;
+    let currentSection = $('section').value;
+    let spokenWords = 0;
+    let micActive = false;
+    let audioContext = null;
+    let audioStream = null;
+    let audioPollTimer = null;
+    let speechCtrl = null;
+    const pauseTracker = new AudioPauseTracker({ silenceThreshold: 0.015, longPauseMs: 3000 });
+    const draftStore = new SectionDraftStore(window.localStorage);
+
+    // Render 5 sharks
+    SHARK_NAMES.forEach((name) => {
+      const card = document.createElement('div');
+      card.className = 'shark';
+      card.id = `shark-${name}`;
+      const icon = document.createElement('span');
+      icon.className = 'avatar';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '🦈';
+      const label = document.createElement('span');
+      label.textContent = name;
+      card.append(icon, label);
+      $('panel').append(card);
+    });
+
+    function showError(msg) {
+      $('error-text').textContent = msg;
+      $('error-banner').hidden = false;
+    }
+
+    function clearError() {
+      $('error-banner').hidden = true;
+      $('error-text').textContent = '';
+    }
+
+    $('dismiss-error').addEventListener('click', clearError);
+
+    function setStatus(msg, busy = false) {
+      $('q').textContent = msg;
+      $('loading-bar').hidden = !busy;
+    }
+
+    async function withLoading(button, busyLabel, fn) {
+      if (button.disabled) return;
+      const original = button.textContent;
+      clearError();
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.textContent = busyLabel;
+      $('loading-bar').hidden = false;
+      try {
+        return await fn();
+      } catch (err) {
+        const message = (err && err.detail) || (err && err.message) || 'Something went wrong. Please try again.';
+        showError(typeof message === 'string' ? message : JSON.stringify(message));
+        setStatus('Action failed. See error message above.', false);
+      } finally {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.textContent = original;
+        $('loading-bar').hidden = true;
+      }
+    }
+
+    async function api(path, body = undefined) {
+      const opts = body !== undefined
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : { method: 'GET' };
+      const res = await fetch(path, opts);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = { detail: `Server returned HTTP ${res.status}` };
+      }
+      if (!res.ok) {
+        const detail = typeof data?.detail === 'string'
+          ? data.detail
+          : Array.isArray(data?.detail)
+            ? data.detail.map((d) => d.msg || String(d)).join('; ')
+            : `Request failed (HTTP ${res.status})`;
+        throw new Error(detail);
+      }
+      return data;
+    }
+
+    function renderTranscript(project) {
+      const container = $('section-transcript');
+      container.replaceChildren();
+      const history = project?.pitch_history || [];
+      const questions = project?.questions || [];
+      if (!history.length && !questions.length) return;
+
+      const heading = document.createElement('h3');
+      heading.textContent = 'Session transcript';
+      container.append(heading);
+
+      history.forEach((turn) => {
+        const div = document.createElement('div');
+        div.className = 'transcript-item';
+        const meta = document.createElement('strong');
+        meta.textContent = `You (${turn.section} · ${turn.visitor}): `;
+        const body = document.createElement('span');
+        body.textContent = turn.text;
+        div.append(meta, body);
+        container.append(div);
+      });
+
+      questions.forEach((q) => {
+        const div = document.createElement('div');
+        div.className = 'transcript-item';
+        const meta = document.createElement('strong');
+        meta.textContent = `${q.shark} Shark (${q.section}): `;
+        const body = document.createElement('span');
+        body.textContent = q.question;
+        const ev = document.createElement('div');
+        ev.className = 'hint';
+        ev.textContent = `Evidence: ${q.evidence}`;
+        div.append(meta, body, ev);
+        container.append(div);
+      });
+    }
+
+    function renderProject(p) {
+      currentProject = p;
+      projectId = p.id;
+      $('room').hidden = false;
+      $('outline').textContent = (p.outline || []).join('\n');
+
+      const secCount = p.secret_findings_count || 0;
+      $('secret-summary').textContent = secCount > 0
+        ? `Secret scanner redacted ${secCount} potential secret(s) before storing or sending code to the AI.`
+        : 'Secret scanner found no exposed secrets in scanned source files.';
+
+      const factsEl = $('facts');
+      factsEl.replaceChildren();
+      if (!p.features || !p.features.length) {
+        factsEl.textContent = 'No routes detected. The sharks will still search the repository code.';
+      } else {
+        p.features.forEach((f, idx) => {
+          const row = document.createElement('div');
+          row.className = 'fact-row';
+
+          // Approval checkbox
+          const chkWrap = document.createElement('label');
+          chkWrap.className = 'checkbox-inline';
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'route-approve';
+          chk.dataset.index = String(idx);
+          chk.dataset.risk = f.risk_level || 'safe';
+          chk.checked = Boolean(f.approved);
+          const testable = f.prefix_resolved !== false && (f.method === 'get' || f.method === 'route' || f.method === 'head') && f.risk_level !== 'untestable';
+          chk.disabled = !testable;
+          chk.setAttribute('aria-label', `Approve probing ${f.name}`);
+          chkWrap.append(chk);
+
+          // Status selector (employee override)
+          const sel = document.createElement('select');
+          sel.setAttribute('aria-label', `Status for ${f.name}`);
+          ['working', 'partial', 'untested', 'planned', 'not found'].forEach((v) => sel.add(new Option(v, v)));
+          sel.value = f.status || 'untested';
+          sel.addEventListener('change', async () => {
+            sel.disabled = true;
+            try {
+              const updated = await api(`/api/projects/${projectId}/feature`, { index: idx, status: sel.value });
+              renderProject(updated);
+            } catch (err) {
+              showError(err.message);
+            } finally {
+              sel.disabled = false;
+            }
+          });
+
+          // Details
+          const info = document.createElement('div');
+          const nameSpan = document.createElement('strong');
+          nameSpan.textContent = f.name;
+          const evSpan = document.createElement('span');
+          evSpan.className = 'hint';
+          evSpan.textContent = ` (${f.evidence})`;
+          info.append(nameSpan, evSpan);
+
+          if (f.risk_level === 'safe') {
+            const b = document.createElement('span');
+            b.className = 'badge badge-safe';
+            b.textContent = 'safe GET';
+            info.append(b);
+          } else if (f.risk_level === 'side_effect') {
+            const b = document.createElement('span');
+            b.className = 'badge badge-warn';
+            b.textContent = 'side-effect caution';
+            info.append(b);
+          } else if (f.risk_level === 'untestable') {
+            const b = document.createElement('span');
+            b.className = 'badge badge-muted';
+            b.textContent = 'untestable';
+            info.append(b);
+          }
+
+          if (f.measured_status && f.measured_status !== f.status) {
+            const m = document.createElement('span');
+            m.className = 'badge badge-muted';
+            m.textContent = `measured: ${f.measured_status}`;
+            info.append(m);
+          }
+          if (f.risk_warning) {
+            const warn = document.createElement('div');
+            warn.className = 'hint';
+            warn.textContent = f.risk_warning;
+            info.append(warn);
+          }
+
+          row.append(chkWrap, sel, info);
+          factsEl.append(row);
+        });
+      }
+
+      renderTranscript(p);
+      // Load saved draft for active section
+      $('text').value = draftStore.load(projectId, currentSection);
+      $('active-section-label').textContent = currentSection;
+    }
+
+    // Bug 3: Save & restore/clear pitch box cleanly per section
+    $('text').addEventListener('input', () => {
+      if (projectId) {
+        draftStore.save(projectId, currentSection, $('text').value);
+      }
+    });
+
+    $('section').addEventListener('change', async () => {
+      const outgoing = currentSection;
+      const outgoingText = $('text').value;
+      if (projectId) {
+        draftStore.save(projectId, outgoing, outgoingText);
+        // Best-effort sync outgoing draft to server
+        api(`/api/projects/${projectId}/draft`, { section: outgoing, text: outgoingText }).catch(() => {});
+      }
+      currentSection = $('section').value;
+      $('active-section-label').textContent = currentSection;
+      $('text').value = projectId ? draftStore.load(projectId, currentSection) : '';
+      $('interim-text').textContent = '';
+    });
+
+    // Submit project form
+    $('project-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await withLoading($('study'), 'Studying project…', async () => {
+        setStatus('Cloning repository (no code executed) and detecting routes…', true);
+        const p = await api('/api/projects', {
+          repo: $('repo').value.trim(),
+          url: $('url').value.trim(),
+          description: $('desc').value.trim(),
+          consent: $('ok').checked,
+        });
+        renderProject(p);
+        setStatus('Repository analyzed. Approve safe routes for demo check or start pitching!', false);
+      });
+    });
+
+    // Route selection helpers
+    $('select-safe').addEventListener('click', () => {
+      document.querySelectorAll('.route-approve').forEach((el) => {
+        if (!el.disabled && el.dataset.risk === 'safe') {
+          el.checked = true;
+        }
+      });
+    });
+
+    $('clear-selection').addEventListener('click', () => {
+      document.querySelectorAll('.route-approve').forEach((el) => {
+        el.checked = false;
+      });
+    });
+
+    // Run demo check (ONLY approved routes!)
+    $('check').addEventListener('click', async () => {
+      if (!projectId) return;
+      const approvedIndices = Array.from(document.querySelectorAll('.route-approve'))
+        .filter((el) => el.checked && !el.disabled)
+        .map((el) => Number(el.dataset.index));
+
+      if (!approvedIndices.length) {
+        showError('Select at least one route checkbox to approve before running demo check.');
+        return;
+      }
+
+      await withLoading($('check'), 'Checking approved routes…', async () => {
+        setStatus(`Probing ${approvedIndices.length} approved route(s)…`, true);
+        const updated = await api(`/api/projects/${projectId}/recheck`, { approved_indices: approvedIndices });
+        renderProject(updated);
+        setStatus('Demo check completed on approved routes.', false);
+      });
+    });
+
+    // Ask the sharks (with double-click lock & per-section clear after submit)
+    $('pitch-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!projectId) return;
+      const pitchText = $('text').value.trim();
+      if (!pitchText) {
+        showError('Enter or speak your pitch for this section first.');
+        $('text').focus();
+        return;
+      }
+
+      await withLoading($('ask'), 'Sharks are thinking…', async () => {
+        SHARK_NAMES.forEach((n) => $(`shark-${n}`)?.classList.remove('on'));
+        setStatus('The sharks are reviewing your claims against code and app evidence…', true);
+
+        const ans = await api(`/api/projects/${projectId}/pitch`, {
+          section: currentSection,
+          text: pitchText,
+          visitor: $('visitor').value,
+        });
+
+        // Clear section draft after successful submission so old text isn't resubmitted
+        draftStore.clear(projectId, currentSection);
+        $('text').value = '';
+        $('interim-text').textContent = '';
+
+        // Refresh full project state for transcript
+        const refreshed = await api(`/api/projects/${projectId}/report`);
+        renderProject(refreshed);
+
+        if (!ans.shark) {
+          setStatus(ans.reason || 'No new doubt. Carry on to the next section.', false);
+          return;
+        }
+        $(`shark-${ans.shark}`)?.classList.add('on');
+        setStatus(`${ans.shark}: ${ans.question}`, false);
+        if ('speechSynthesis' in window) {
+          const utt = new SpeechSynthesisUtterance(ans.question);
+          utt.lang = $('lang').value;
+          window.speechSynthesis.speak(utt);
+        }
+      });
+    });
+
+    // Camera consent via native <dialog>
+    const camDialog = $('camera-consent-dialog');
+    $('cambtn').addEventListener('click', () => {
+      if ($('cam').srcObject) {
+        $('cam').srcObject.getTracks().forEach((t) => t.stop());
+        $('cam').srcObject = null;
+        $('cam').hidden = true;
+        $('cambtn').textContent = 'Turn on camera';
+        return;
+      }
+      camDialog.showModal();
+    });
+
+    camDialog.addEventListener('close', async () => {
+      const choice = camDialog.returnValue;
+      camDialog.returnValue = '';
+      if (choice !== 'confirm') return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        $('cam').srcObject = stream;
+        $('cam').hidden = false;
+        $('cambtn').textContent = 'Turn off camera';
+      } catch (err) {
+        showError(`Could not access camera: ${err.message || err}`);
+      }
+    });
+
+    // Audio-level silence measurement + resilient SpeechRecognition auto-restart (Bug 4)
+    async function startAudioMonitor() {
+      if (!navigator.mediaDevices?.getUserMedia) return;
+      audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioContext = new AudioCtx();
+      const source = audioContext.createMediaStreamSource(audioStream);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      audioPollTimer = setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        const rms = AudioPauseTracker.computeRms(buf);
+        pauseTracker.pushRms(rms, performance.now());
+      }, 100);
+    }
+
+    function stopAudioMonitor() {
+      if (audioPollTimer) {
+        clearInterval(audioPollTimer);
+        audioPollTimer = null;
+      }
+      if (audioStream) {
+        audioStream.getTracks().forEach((t) => t.stop());
+        audioStream = null;
+      }
+      if (audioContext) {
+        audioContext.close().catch(() => {});
+        audioContext = null;
+      }
+    }
+
+    $('mic').addEventListener('click', async () => {
+      if (micActive) {
+        micActive = false;
+        speechCtrl?.stop();
+        stopAudioMonitor();
+        $('mic').textContent = 'Start mic';
+        $('mic').setAttribute('aria-pressed', 'false');
+        $('interim-text').textContent = '';
+        return;
+      }
+
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        showError('Speech recognition is not supported in this browser. Please type your pitch.');
+        return;
+      }
+
+      clearError();
+      try {
+        await startAudioMonitor();
+      } catch (err) {
+        showError(`Microphone permission error: ${err.message || err}. You can still type your pitch.`);
+        return;
+      }
+
+      micActive = true;
+      $('mic').textContent = 'Stop mic';
+      $('mic').setAttribute('aria-pressed', 'true');
+
+      speechCtrl = new ResilientSpeechController({
+        createRecognition: () => new SR(),
+        onTranscript: (chunk, isFinal) => {
+          if (isFinal) {
+            const clean = chunk.trim();
+            if (clean) {
+              $('text').value = ($('text').value + ' ' + clean).trim() + ' ';
+              spokenWords += clean.split(/\s+/).length;
+              if (projectId) draftStore.save(projectId, currentSection, $('text').value);
+            }
+            $('interim-text').textContent = '';
+          } else {
+            $('interim-text').textContent = `Listening: ${chunk}`;
+          }
+        },
+        onStatus: (msg) => setStatus(msg, false),
+        onError: (msg) => {
+          showError(msg);
+          micActive = false;
+          stopAudioMonitor();
+          $('mic').textContent = 'Start mic';
+          $('mic').setAttribute('aria-pressed', 'false');
+        },
+      });
+      speechCtrl.start($('lang').value);
+    });
+
+    // Report
+    $('rep').addEventListener('click', async () => {
+      if (!projectId) return;
+      await withLoading($('rep'), 'Loading report…', async () => {
+        const p = await api(`/api/projects/${projectId}/report`);
+        const allText = (p.pitch_history || []).map((t) => t.text).join(' ') + ' ' + $('text').value;
+        const fillers = (allText.match(/\b(um+|uh+|basically|actually|matlab|like)\b/gi) || []).length;
+        const audioStats = pauseTracker.getStats();
+        const wpm = audioStats.speakingSeconds > 1 ? Math.round((spokenWords / audioStats.speakingSeconds) * 60) : 'mic not used';
+
+        const qBlock = p.questions.length
+          ? p.questions.map((q) =>
+              `${q.shark} (${q.section}): ${q.question}\nClaim: ${q.claim}\nEvidence: ${q.evidence}\nBetter answer: ${q.better_answer}`
+            ).join('\n\n')
+          : 'No shark doubts raised yet.';
+
+        $('report').textContent =
+          `${qBlock}\n\n` +
+          `Delivery (private — visible only on your screen)\n` +
+          `Acoustic long pauses (>3s silence): ${audioStats.longPauses}\n` +
+          `Filler words detected: ${fillers}\n` +
+          `Speaking pace (WPM): ${wpm}`;
+        $('report').hidden = false;
+      });
+    });
+  </script>
+</body>
+</html>
