@@ -10,3 +10,5 @@ argon2-cffi
 cryptography
 python-multipart
 chromadb
+faster-whisper
+piper-tts

@@ -10,8 +10,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, Response as RawResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -62,6 +62,7 @@ from pitch_panel.repo import read_repo_snapshot, validate_repo_url
 from pitch_panel.retrieval import retrieve_code_evidence
 from pitch_panel.routes_detector import detect_routes
 from pitch_panel.security import check_url as _sec_check_url, redact
+from pitch_panel.voice import get_voice_status, synthesize_speech_wav, transcribe_audio_bytes
 
 OLLAMA = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL = os.getenv("MODEL", "qwen2.5:7b")
@@ -170,6 +171,7 @@ class Pitch(BaseModel):
     section: str = Field(..., min_length=1, max_length=64)
     text: str = Field(..., min_length=1)
     visitor: str = "client"
+    language: str = "en-IN"
 
 
 class Edit(BaseModel):
@@ -195,6 +197,11 @@ class NewAttemptRequest(BaseModel):
 
 class AnswerQuestionRequest(BaseModel):
     answer: str = Field(..., min_length=1, max_length=4000)
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    language: str = "en-IN"
 
 
 # ---------------- Helpers ----------------
@@ -347,6 +354,37 @@ def home():
 @app.get("/api/health")
 def api_health():
     return {"status": "ok", "model": MODEL}
+
+
+# ---------------- Local Voice Endpoints (Phase 5) ----------------
+
+@app.get("/api/voice/status")
+def api_voice_status(_user: dict[str, Any] = Depends(require_user)):
+    return get_voice_status()
+
+
+@app.post("/api/voice/transcribe", dependencies=[Depends(rate_limit("voice", 30, 60))])
+async def api_voice_transcribe(
+    audio: UploadFile = File(...),
+    language: str = Form("en-IN"),
+    _user: dict[str, Any] = Depends(require_csrf),
+):
+    raw_bytes = await audio.read()
+    return transcribe_audio_bytes(raw_bytes, filename=audio.filename or "clip.webm", language=language)
+
+
+@app.post("/api/voice/speak", dependencies=[Depends(rate_limit("voice", 40, 60))])
+def api_voice_speak(x: SpeakRequest, _user: dict[str, Any] = Depends(require_csrf)):
+    res = synthesize_speech_wav(x.text, language=x.language)
+    return RawResponse(
+        content=res["wav_bytes"],
+        media_type="audio/wav",
+        headers={
+            "X-TTS-Engine": res["engine"],
+            "X-TTS-Voice": res["voice_id"],
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 # ---------------- Auth & Account Endpoints ----------------
@@ -604,6 +642,7 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
                 already_asked=already_asked,
                 commit_match=p.get("commit_match", "untested"),
                 secret_findings_count=len(p.get("secret_findings", [])),
+                preferred_language=x.language,
             )
         except HTTPException:
             raise

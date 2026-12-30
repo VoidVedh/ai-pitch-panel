@@ -360,6 +360,7 @@
                   <option value="en-IN">English</option>
                   <option value="hi-IN">हिन्दी (Hindi)</option>
                   <option value="mr-IN">मराठी (Marathi)</option>
+                  <option value="mixed">Mixed (EN + हिन्दी / मराठी)</option>
                 </select>
               </div>
             </div>
@@ -371,13 +372,17 @@
               <div id="interim-text" class="hint" aria-live="off"></div>
             </div>
 
-            <p class="hint">
-              Notice: browser mic speech recognition may send audio to the browser vendor's servers. Type if the project is confidential (local server STT comes in Phase 5).
+            <p id="voice-privacy-note" class="hint">
+              Local voice privacy: Microphone audio is transcribed strictly on our own server (local Faster-Whisper STT) and deleted immediately — never sent to browser vendor cloud servers or stored. Typed input and on-screen text always work as fallback.
             </p>
 
             <div class="row">
               <button type="button" id="cambtn" class="secondary">Turn on camera</button>
-              <button type="button" id="mic" class="secondary" aria-pressed="false">Start mic</button>
+              <button type="button" id="mic" class="secondary" aria-pressed="false">Start local mic</button>
+              <label class="checkbox-inline" for="tts-toggle">
+                <input type="checkbox" id="tts-toggle" checked>
+                <span>Speak shark questions (local TTS)</span>
+              </label>
               <button type="submit" id="ask">Ask the sharks</button>
               <button type="button" id="rep" class="secondary">Show report</button>
             </div>

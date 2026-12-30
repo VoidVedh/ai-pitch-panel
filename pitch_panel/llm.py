@@ -80,7 +80,7 @@ def _post_ollama_chat(
         "stream": False,
         "keep_alive": "10m",
         "format": "json",
-        "options": {"num_ctx": num_ctx, "num_predict": num_predict, "temperature": 0.2},
+        "options": {"num_ctx": num_ctx, "num_predict": num_predict, "temperature": 0.2, "repeat_penalty": 1.1},
         "messages": messages,
     }
     try:
@@ -180,7 +180,7 @@ def embed_texts(
     active_url = ollama_url or os.getenv("OLLAMA_URL", OLLAMA_URL)
     url = f"{active_url.rstrip('/')}/api/embed"
     try:
-        r = httpx.post(url, json={"model": active_model, "input": texts}, timeout=timeout)
+        r = httpx.post(url, json={"model": active_model, "input": texts, "keep_alive": "30s"}, timeout=timeout)
         r.raise_for_status()
         data = r.json()
         embeddings = data.get("embeddings")

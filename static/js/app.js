@@ -3,7 +3,7 @@
  * Strictly external JS (no inline handlers) to satisfy strict CSP (`script-src 'self'`).
  */
 
-import { AudioPauseTracker, ResilientSpeechController, SectionDraftStore } from '/static/js/audio_metrics.js';
+import { AudioPauseTracker, SectionDraftStore } from '/static/js/audio_metrics.js';
 
 const $ = (id) => document.getElementById(id);
 const SHARK_NAMES = ['Market', 'Code', 'UI/UX', 'Logic', 'Security'];
@@ -19,7 +19,9 @@ let micActive = false;
 let audioContext = null;
 let audioStream = null;
 let audioPollTimer = null;
-let speechCtrl = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let activeTtsAudio = null;
 const pauseTracker = new AudioPauseTracker({ silenceThreshold: 0.015, longPauseMs: 3000 });
 const draftStore = new SectionDraftStore(window.localStorage);
 
@@ -740,6 +742,7 @@ $('pitch-form').addEventListener('submit', async (e) => {
         section: currentSection,
         text: pitchText,
         visitor: $('visitor').value,
+        language: $('lang').value,
       },
     });
 
@@ -759,13 +762,37 @@ $('pitch-form').addEventListener('submit', async (e) => {
     $(`shark-${ans.shark}`)?.classList.add('on');
     renderActiveQuestion(ans, ans.deliberation, ans.moderator_reason);
     setStatus(`${ans.shark}: ${ans.question}`, false);
-    if ('speechSynthesis' in window) {
-      const utt = new SpeechSynthesisUtterance(ans.question);
-      utt.lang = $('lang').value;
-      window.speechSynthesis.speak(utt);
-    }
+    speakLocally(ans.question, $('lang').value);
   });
 });
+
+async function speakLocally(text, lang) {
+  if (!$('tts-toggle')?.checked || !text) return;
+  try {
+    if (activeTtsAudio) {
+      activeTtsAudio.pause();
+      activeTtsAudio = null;
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+    const res = await fetch('/api/voice/speak', {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify({ text, language: lang }),
+    });
+    if (!res.ok) return; // Clean fallback: full question is already shown on screen
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    activeTtsAudio = audio;
+    audio.onended = () => URL.revokeObjectURL(url);
+    audio.onerror = () => URL.revokeObjectURL(url);
+    audio.play().catch(() => URL.revokeObjectURL(url));
+  } catch (_) {
+    // On-screen text fallback is always displayed
+  }
+}
 
 $('answer-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -822,9 +849,11 @@ camDialog.addEventListener('close', async () => {
   }
 });
 
-// Mic with acoustic RMS silence detector + auto-restarting speech recognition
-async function startAudioMonitor() {
-  if (!navigator.mediaDevices?.getUserMedia) return;
+// Local server STT via MediaRecorder + Web Audio RMS silence detector (zero cloud speech APIs)
+async function startAudioMonitorAndRecorder() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('Microphone API unavailable in this browser.');
+  }
   audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   audioContext = new AudioCtx();
@@ -837,6 +866,15 @@ async function startAudioMonitor() {
     analyser.getFloatTimeDomainData(buf);
     pauseTracker.pushRms(AudioPauseTracker.computeRms(buf), performance.now());
   }, 100);
+
+  recordedChunks = [];
+  const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  const chosenMime = mimeCandidates.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+  mediaRecorder = chosenMime ? new MediaRecorder(audioStream, { mimeType: chosenMime }) : new MediaRecorder(audioStream);
+  mediaRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+  };
+  mediaRecorder.start(250);
 }
 
 function stopAudioMonitor() {
@@ -845,59 +883,80 @@ function stopAudioMonitor() {
   if (audioContext) { audioContext.close().catch(() => {}); audioContext = null; }
 }
 
+async function transcribeRecordedAudio() {
+  if (!recordedChunks.length) return;
+  const mime = mediaRecorder?.mimeType || 'audio/webm';
+  const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(recordedChunks, { type: mime });
+  recordedChunks = []; // Immediately drop in-memory recording reference
+
+  const form = new FormData();
+  form.append('audio', blob, `pitch.${ext}`);
+  form.append('language', $('lang').value);
+
+  const headers = {};
+  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+
+  setStatus('Transcribing locally on our server (audio is never stored)…', true);
+  const res = await fetch('/api/voice/transcribe', {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    body: form,
+  });
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(data.detail || `Local transcription failed (HTTP ${res.status})`);
+  }
+  const clean = (data.text || '').trim();
+  if (clean) {
+    $('text').value = ($('text').value + ' ' + clean).trim() + ' ';
+    spokenWords += clean.split(/\s+/).length;
+    if (projectId) draftStore.save(projectId, currentSection, $('text').value);
+    setStatus(`Transcribed locally (${data.detected_language}). Review or edit before asking the sharks.`, false);
+  } else {
+    setStatus('No speech detected in clip. Try again or type directly.', false);
+  }
+}
+
 $('mic').addEventListener('click', async () => {
   if (micActive) {
     micActive = false;
-    speechCtrl?.stop();
-    stopAudioMonitor();
-    $('mic').textContent = 'Start mic';
+    $('mic').textContent = 'Start local mic';
     $('mic').setAttribute('aria-pressed', 'false');
     $('interim-text').textContent = '';
+
+    await withLoading($('mic'), 'Transcribing locally…', async () => {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        await new Promise((resolve) => {
+          mediaRecorder.onstop = resolve;
+          mediaRecorder.stop();
+        });
+      }
+      stopAudioMonitor();
+      await transcribeRecordedAudio();
+    });
     return;
   }
 
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    showError('Speech recognition is not supported in this browser. Please type your pitch.');
+  if (typeof window.MediaRecorder === 'undefined') {
+    showError('Audio recording is not supported in this browser. Please type your pitch.');
     return;
   }
+
   clearError();
   try {
-    await startAudioMonitor();
+    await startAudioMonitorAndRecorder();
   } catch (err) {
-    showError(`Microphone permission error: ${err.message || err}. You can still type your pitch.`);
+    showError(`Microphone permission error: ${err.message || err}. You can type your pitch instead.`);
     return;
   }
 
   micActive = true;
-  $('mic').textContent = 'Stop mic';
+  $('mic').textContent = 'Stop & transcribe locally';
   $('mic').setAttribute('aria-pressed', 'true');
-
-  speechCtrl = new ResilientSpeechController({
-    createRecognition: () => new SR(),
-    onTranscript: (chunk, isFinal) => {
-      if (isFinal) {
-        const clean = chunk.trim();
-        if (clean) {
-          $('text').value = ($('text').value + ' ' + clean).trim() + ' ';
-          spokenWords += clean.split(/\s+/).length;
-          if (projectId) draftStore.save(projectId, currentSection, $('text').value);
-        }
-        $('interim-text').textContent = '';
-      } else {
-        $('interim-text').textContent = `Listening: ${chunk}`;
-      }
-    },
-    onStatus: (msg) => setStatus(msg, false),
-    onError: (msg) => {
-      showError(msg);
-      micActive = false;
-      stopAudioMonitor();
-      $('mic').textContent = 'Start mic';
-      $('mic').setAttribute('aria-pressed', 'false');
-    },
-  });
-  speechCtrl.start($('lang').value);
+  $('interim-text').textContent = 'Recording locally… click "Stop & transcribe locally" when finished.';
+  setStatus('Recording audio locally (stays on our server)…', false);
 });
 
 $('rep').addEventListener('click', async () => {
