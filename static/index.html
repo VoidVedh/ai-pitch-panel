@@ -287,6 +287,23 @@
               <span>I am allowed to test this app</span>
             </label>
           </div>
+          <details class="field" style="margin-block: .6rem;">
+            <summary>Optional: test account credentials for authenticated Playwright exploration</summary>
+            <div class="grid-3" style="margin-top: .6rem;">
+              <div class="field">
+                <label for="test-login-url">Login path</label>
+                <input type="text" id="test-login-url" placeholder="/login" value="/login">
+              </div>
+              <div class="field">
+                <label for="test-username">Test account email / username</label>
+                <input type="text" id="test-username" placeholder="demo@example.com" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="test-password">Test account password</label>
+                <input type="password" id="test-password" placeholder="Stored encrypted" autocomplete="off">
+              </div>
+            </div>
+          </details>
           <button type="submit" id="study">Study my project</button>
         </form>
       </section>
@@ -298,12 +315,14 @@
             No live endpoints are probed automatically. Select only read-only GET routes you approve for testing, then click <strong>Run demo check</strong>.
           </p>
           <p id="secret-summary" class="hint"></p>
+          <p id="evidence-meta" class="hint"></p>
           <div class="row" style="margin-block: .6rem;">
             <button type="button" id="select-safe" class="secondary">Select safe GET routes</button>
             <button type="button" id="clear-selection" class="secondary">Clear selection</button>
             <button type="button" id="check">Run demo check</button>
           </div>
           <div id="facts"></div>
+          <div id="screenshots-gallery" class="grid-3" style="margin-top: 1rem;"></div>
         </div>
 
         <div class="card">

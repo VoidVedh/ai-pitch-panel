@@ -423,6 +423,32 @@ function renderProject(p) {
     ? `Secret scanner redacted ${secCount} potential secret(s) before storing or sending code to the AI.`
     : 'Secret scanner found no exposed secrets in scanned source files.';
 
+  const repoShort = p.commit_sha ? p.commit_sha.slice(0, 7) : 'none';
+  const depShort = p.deployed_commit ? p.deployed_commit.slice(0, 12) : 'not exposed';
+  const isoMode = p.exploration?.isolation_mode ? ` · Explorer: ${p.exploration.isolation_mode}` : '';
+  const loginNote = p.exploration?.login?.performed ? ` · Login: ${p.exploration.login.detail}` : '';
+  $('evidence-meta').textContent =
+    `ChromaDB indexed chunks: ${p.indexed_chunks || 0} · Repo commit: ${repoShort} · ` +
+    `Deployed commit: ${depShort} (${p.commit_match || 'untested'})${isoMode}${loginNote}`;
+
+  const gallery = $('screenshots-gallery');
+  gallery.replaceChildren();
+  (p.screenshots || []).forEach((s) => {
+    const fig = document.createElement('figure');
+    fig.style.margin = '0';
+    const img = document.createElement('img');
+    img.src = s.url;
+    img.alt = `Screenshot of ${s.path}`;
+    img.style.width = '100%';
+    img.style.borderRadius = '6px';
+    img.style.border = '1px solid var(--border)';
+    const cap = document.createElement('figcaption');
+    cap.className = 'hint';
+    cap.textContent = `${s.path} (${s.http_status ?? 'ok'})`;
+    fig.append(img, cap);
+    gallery.append(fig);
+  });
+
   // Sync server-persisted drafts into local store
   if (p.drafts) {
     Object.entries(p.drafts).forEach(([sec, val]) => {
@@ -496,10 +522,12 @@ function renderProject(p) {
         info.append(b);
       }
 
-      if (f.measured_status && f.measured_status !== f.status) {
+      if (f.measured_status) {
         const m = document.createElement('span');
         m.className = 'badge badge-muted';
-        m.textContent = `measured: ${f.measured_status}`;
+        m.textContent = f.employee_override
+          ? `measured: ${f.measured_status} · your override: ${f.employee_override}`
+          : `measured: ${f.measured_status}`;
         info.append(m);
       }
       if (f.risk_warning) {
@@ -559,6 +587,11 @@ $('project-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   await withLoading($('study'), 'Studying project…', async () => {
     setStatus('Starting background analysis job…', true, 5);
+    const testUser = $('test-username')?.value.trim();
+    const testPass = $('test-password')?.value || '';
+    const testAccount = (testUser && testPass)
+      ? { login_url: $('test-login-url')?.value.trim() || '/login', username: testUser, password: testPass }
+      : null;
     const { job_id } = await api('/api/projects/jobs', {
       method: 'POST',
       body: {
@@ -566,6 +599,7 @@ $('project-form').addEventListener('submit', async (e) => {
         url: $('url').value.trim(),
         description: $('desc').value.trim(),
         consent: $('ok').checked,
+        test_account: testAccount,
       },
     });
     const proj = await pollJob(job_id);

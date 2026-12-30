@@ -129,16 +129,18 @@ def test_phase1_and_phase2_browser_flow_with_real_ollama():
                 assert "/api/v1/logout" in facts_text
                 assert "side-effect caution" in facts_text
 
-                # 4. Approve ONLY safe GET routes and run demo check
+                # 4. Approve ONLY safe GET routes and run demo check (with Playwright screenshots & commit check)
                 page.click("#select-safe")
                 page.click("#check")
                 page.wait_for_function(
                     "() => document.getElementById('q').textContent.includes('Demo check completed')",
-                    timeout=15000,
+                    timeout=35000,
                 )
                 outline = page.text_content("#outline")
                 assert "/api/v1/health" in outline
                 assert "/api/v1/reports/summary" in outline
+                assert "ChromaDB indexed chunks:" in page.text_content("#evidence-meta")
+                assert page.locator("#screenshots-gallery img").count() >= 1
 
                 # 5. Per-section draft saving & clearing
                 page.select_option("#section", "Problem")

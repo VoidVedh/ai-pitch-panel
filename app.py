@@ -1,9 +1,11 @@
-"""AI Pitch Panel — FastAPI application (Phase 2: auth, roles, SQLite migrations, CSRF, rate limits, jobs)."""
+"""AI Pitch Panel — FastAPI application (Phase 3: ChromaDB, isolated Playwright explorer, commit check, screenshots)."""
 
 from __future__ import annotations
 
+import json
 import os
 import threading
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -14,10 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pitch_panel.auth import (
-    RATE_LIMITER,
     SESSION_COOKIE,
     authenticate_user,
     create_session,
+    decrypt_secret,
+    encrypt_secret,
     get_session_user,
     get_user_github_token,
     list_all_users_admin,
@@ -45,9 +48,14 @@ from pitch_panel.db import (
     save_new_project,
     update_project_fields,
 )
+from pitch_panel.explorer import (
+    delete_project_screenshots,
+    explore_approved_workflows,
+    get_screenshots_dir,
+)
+from pitch_panel.indexer import delete_project_index, index_project_code
 from pitch_panel.jobs import get_job, list_user_jobs, submit_background_job
 from pitch_panel.llm import SharkQuestionResponse, call_ollama_structured
-from pitch_panel.probe import probe_approved_features
 from pitch_panel.repo import read_repo_snapshot, validate_repo_url
 from pitch_panel.retrieval import retrieve_code_evidence
 from pitch_panel.routes_detector import detect_routes
@@ -102,17 +110,14 @@ def _get_section_lock(pid: str, section: str) -> threading.Lock:
 
 
 def check_url(url: str) -> str:
-    """Validate URL against current ALLOWED hosts with SSRF/rebinding/metadata/DNS protections."""
     return _sec_check_url(url, allowed_hosts=ALLOWED)
 
 
 def read_repo(repo: str, github_token: str | None = None) -> dict[str, str]:
-    """Clone and safely read a repository with proven secret redaction."""
     return read_repo_snapshot(repo, github_token=github_token).files
 
 
 def features(files: dict[str, str], base: str | None = None) -> list[dict[str, Any]]:
-    """Detect prefix-aware routes WITHOUT probing the live app (explicit approval required)."""
     del base
     return detect_routes(files)
 
@@ -142,11 +147,21 @@ class RoleUpdateRequest(BaseModel):
     role: str = Field(..., pattern="^(employee|admin)$")
 
 
+class TestAccountCreds(BaseModel):
+    login_url: str = "/login"
+    username: str = ""
+    password: str = ""
+    username_selector: str = ""
+    password_selector: str = ""
+    submit_selector: str = ""
+
+
 class Project(BaseModel):
     repo: str = Field(..., min_length=1)
     url: str = Field(..., min_length=1)
     description: str = Field(..., min_length=1)
     consent: bool
+    test_account: TestAccountCreds | None = None
 
 
 class Pitch(BaseModel):
@@ -158,10 +173,12 @@ class Pitch(BaseModel):
 class Edit(BaseModel):
     index: int
     status: str
+    note: str = ""
 
 
 class RecheckRequest(BaseModel):
     approved_indices: list[int] | None = None
+    use_browser: bool = True
 
 
 class DraftSaveRequest(BaseModel):
@@ -185,9 +202,30 @@ def _load_owned_project(pid: str, user: dict[str, Any]) -> dict[str, Any]:
     return proj
 
 
+def _decrypt_test_creds(proj: dict[str, Any]) -> dict[str, Any] | None:
+    enc = proj.get("test_creds_enc")
+    if not enc:
+        return None
+    raw = decrypt_secret(enc)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if data.get("username") and data.get("password"):
+            return data
+    except ValueError:
+        pass
+    return None
+
+
 def format_public_project(p: dict[str, Any]) -> dict[str, Any]:
     feats = p.get("features", [])
     by = lambda s: ", ".join(f["name"] for f in feats if f.get("status") == s) or "none found"
+    shots = [
+        {**s, "url": f"/api/projects/{p['id']}/screenshots/{s['file']}"}
+        for s in (p.get("screenshots") or [])
+        if s.get("file")
+    ]
     return {
         "id": p["id"],
         "repo": p.get("repo", ""),
@@ -196,13 +234,16 @@ def format_public_project(p: dict[str, Any]) -> dict[str, Any]:
         "commit_sha": p.get("commit_sha", ""),
         "deployed_commit": p.get("deployed_commit", ""),
         "commit_match": p.get("commit_match", "untested"),
+        "indexed_chunks": p.get("indexed_chunks", 0),
+        "has_test_creds": p.get("has_test_creds", False),
+        "exploration": p.get("exploration", {}),
         "features": feats,
         "questions": p.get("questions", []),
         "drafts": p.get("drafts", {}),
         "pitch_history": p.get("pitch_history", []),
         "attempts": p.get("attempts", []),
         "active_attempt_id": p.get("active_attempt_id"),
-        "screenshots": p.get("screenshots", []),
+        "screenshots": shots,
         "secret_findings_count": len(p.get("secret_findings", [])),
         "secret_findings": p.get("secret_findings", []),
         "created_at": p.get("created_at", ""),
@@ -228,7 +269,6 @@ or {{"shark":null,"claim":"","evidence":"","question":"","better_answer":""}} if
 
 
 def ask_model(system: str, user: str) -> dict[str, Any]:
-    """Call Ollama with strict schema validation and one automatic retry."""
     validated = call_ollama_structured(
         system,
         user,
@@ -241,9 +281,8 @@ def ask_model(system: str, user: str) -> dict[str, Any]:
     return validated.model_dump()
 
 
-def snippets(files: dict[str, str], text: str) -> str:
-    """Retrieve relevant code snippets across English, Hindi, Marathi, and Devanagari pitches."""
-    selected, _ = retrieve_code_evidence(files, text)
+def snippets(files: dict[str, str], text: str, project_id: str | None = None) -> str:
+    selected, _ = retrieve_code_evidence(files, text, project_id=project_id)
     return "\n\n".join(selected)
 
 
@@ -260,12 +299,24 @@ def _analyze_and_store_project(
     validate_repo_url(x.repo)
     gh_token = get_user_github_token(user_id)
     snapshot = read_repo_snapshot(x.repo, github_token=gh_token, progress_cb=progress_cb)
+
     if progress_cb:
-        progress_cb(75, "Detecting application routes (without probing live endpoints)")
+        progress_cb(68, "Detecting application routes across frameworks")
     detected = detect_routes(snapshot.files)
+
+    pid = uuid.uuid4().hex
     if progress_cb:
-        progress_cb(90, "Saving encrypted project record to SQLite")
+        progress_cb(82, "Indexing repository code in ChromaDB")
+    idx_info = index_project_code(pid, snapshot.files)
+
+    test_creds_enc = None
+    if x.test_account and x.test_account.username.strip() and x.test_account.password:
+        test_creds_enc = encrypt_secret(json.dumps(x.test_account.model_dump()))
+
+    if progress_cb:
+        progress_cb(94, "Saving project evidence to SQLite")
     proj = save_new_project(
+        pid=pid,
         owner_id=user_id,
         repo_url=x.repo.strip(),
         live_url=base,
@@ -274,6 +325,8 @@ def _analyze_and_store_project(
         files=snapshot.files,
         features=detected,
         secret_findings=snapshot.secret_findings,
+        indexed_chunks=int(idx_info.get("indexed_chunks", 0)),
+        test_creds_enc=test_creds_enc,
     )
     return format_public_project(proj)
 
@@ -355,6 +408,9 @@ def api_delete_account(
     if row is None or not verify_password(x.password, row["password_hash"]):
         raise HTTPException(401, "Password confirmation failed.")
     deleted_pids = delete_user_completely(user["id"])
+    for pid in deleted_pids:
+        delete_project_index(pid)
+        delete_project_screenshots(pid)
     revoke_session(request.cookies.get(SESSION_COOKIE), response)
     return {"deleted": True, "deleted_projects": len(deleted_pids)}
 
@@ -375,7 +431,7 @@ def api_admin_update_role(
     return {"user": update_user_role_admin(target_uid, x.role)}
 
 
-# ---------------- Project & Job Endpoints ----------------
+# ---------------- Project, Exploration & Job Endpoints ----------------
 
 @app.get("/api/projects")
 def api_list_projects(user: dict[str, Any] = Depends(require_user)):
@@ -396,7 +452,6 @@ def create(x: Project, user: dict[str, Any] = Depends(require_csrf)):
 def create_project_job(x: Project, user: dict[str, Any] = Depends(require_csrf)):
     if not x.consent:
         raise HTTPException(400, "Confirm that you may test this app")
-    # Fast synchronous validation before enqueuing background work
     check_url(x.url)
     validate_repo_url(x.repo)
     uid = user["id"]
@@ -418,6 +473,8 @@ def api_get_job(job_id: str, user: dict[str, Any] = Depends(require_user)):
 def api_delete_project(pid: str, user: dict[str, Any] = Depends(require_csrf)):
     _load_owned_project(pid, user)
     delete_project_record(pid, user["id"])
+    delete_project_index(pid)
+    delete_project_screenshots(pid)
     return {"deleted": True, "id": pid}
 
 
@@ -429,22 +486,62 @@ def api_new_attempt(pid: str, x: NewAttemptRequest, user: dict[str, Any] = Depen
     return {"attempt_id": aid, "project": format_public_project(_load_owned_project(pid, user))}
 
 
+@app.post("/api/projects/{pid}/test-account")
+def api_save_test_account(pid: str, x: TestAccountCreds, user: dict[str, Any] = Depends(require_csrf)):
+    _load_owned_project(pid, user)
+    enc = encrypt_secret(json.dumps(x.model_dump())) if x.username.strip() and x.password else None
+    update_project_fields(pid, test_creds_enc=enc)
+    return {"has_test_creds": bool(enc)}
+
+
 @app.post("/api/projects/{pid}/recheck")
 def recheck(
     pid: str,
     body: RecheckRequest | None = None,
     user: dict[str, Any] = Depends(require_csrf),
 ):
+    """Demo check: reruns approved workflows via isolated Playwright explorer, captures screenshots, checks commit SHA."""
     p = _load_owned_project(pid, user)
     approved_indices = body.approved_indices if body is not None else None
-    probe_approved_features(
-        p["base"],
-        p["features"],
+    use_browser = body.use_browser if body is not None else True
+    test_account = _decrypt_test_creds(p)
+
+    summary = explore_approved_workflows(
+        project_id=pid,
+        base_url=p["base"],
+        repo_commit_sha=p.get("commit_sha", ""),
+        features=p["features"],
         approved_indices=approved_indices,
         allowed_hosts=ALLOWED,
+        test_account=test_account,
+        use_browser=use_browser,
     )
-    update_project_fields(pid, features=p["features"])
+    update_project_fields(
+        pid,
+        features=p["features"],
+        screenshots=summary.get("screenshots", []),
+        exploration={
+            "isolation_mode": summary.get("isolation_mode", ""),
+            "routes_checked": summary.get("routes_checked", 0),
+            "login": summary.get("login", {}),
+            "blocked_requests": summary.get("blocked_requests", []),
+        },
+        deployed_commit=summary.get("deployed_commit", ""),
+        commit_match=summary.get("commit_match", "untested"),
+    )
     return format_public_project(_load_owned_project(pid, user))
+
+
+@app.get("/api/projects/{pid}/screenshots/{filename}")
+def api_get_screenshot(pid: str, filename: str, user: dict[str, Any] = Depends(require_user)):
+    _load_owned_project(pid, user)
+    safe_name = Path(filename).name
+    if not safe_name.endswith(".png") or safe_name != filename:
+        raise HTTPException(400, "Invalid screenshot filename")
+    path = get_screenshots_dir(pid) / safe_name
+    if not path.is_file():
+        raise HTTPException(404, "Screenshot not found")
+    return FileResponse(path, media_type="image/png")
 
 
 @app.post("/api/projects/{pid}/feature")
@@ -455,6 +552,9 @@ def edit(pid: str, x: Edit, user: dict[str, Any] = Depends(require_csrf)):
     feat = p["features"][x.index]
     feat["status"] = x.status
     feat["employee_override"] = x.status
+    if x.note:
+        feat["employee_note"] = redact(x.note.strip()[:240])
+    # measured_status is intentionally preserved separately!
     update_project_fields(pid, features=p["features"])
     return format_public_project(_load_owned_project(pid, user))
 
@@ -478,7 +578,6 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
 
     section_lock = _get_section_lock(pid, x.section)
     with section_lock:
-        # Reload fresh state under lock to prevent concurrent race exceeding 2 questions
         p = _load_owned_project(pid, user)
         attempt_id = p.get("active_attempt_id") or create_new_attempt(pid, user["id"], visitor=visitor)
         attempt_questions = [q for q in p["questions"] if q.get("attempt_id") == attempt_id]
@@ -486,7 +585,7 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
         if len(asked_in_section) >= 2:
             return {"shark": None, "reason": "Maximum of 2 questions reached for this section."}
 
-        code_chunks, claims_res = retrieve_code_evidence(p.get("files", {}), clean_pitch)
+        code_chunks, claims_res = retrieve_code_evidence(p.get("files", {}), clean_pitch, project_id=pid)
         system_prompt = SYSTEM.format(visitor=visitor)
         already_asked = [q["question"] for q in attempt_questions]
 
@@ -498,6 +597,7 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
             pitch_text=clean_pitch,
             extra_fields={
                 "section": x.section,
+                "commit_match": p.get("commit_match", "untested"),
                 "extracted_claims": [c.model_dump() for c in claims_res.claims],
             },
             num_ctx=NUM_CTX,
@@ -528,7 +628,6 @@ def pitch(pid: str, x: Pitch, user: dict[str, Any] = Depends(require_csrf)):
         if validated.question in already_asked:
             return {"shark": None, "reason": "Skipped duplicate question.", "budget": budget_stats}
 
-        # Double-check under lock
         fresh = _load_owned_project(pid, user)
         asked_now = [
             q for q in fresh["questions"]

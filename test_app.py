@@ -394,7 +394,7 @@ def test_two_questions_per_section_and_concurrency_safe(isolated_db, monkeypatch
     monkeypatch.setattr(
         app,
         "retrieve_code_evidence",
-        lambda files, text: ([], ClaimExtractionResponse(detected_language="en", claims=[])),
+        lambda files, text, **kw: ([], ClaimExtractionResponse(detected_language="en", claims=[])),
     )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -438,7 +438,7 @@ def test_section_drafts_saved_separately_and_cleared_on_submit(isolated_db, monk
     monkeypatch.setattr(
         app,
         "retrieve_code_evidence",
-        lambda files, text: ([], ClaimExtractionResponse(detected_language="en", claims=[])),
+        lambda files, text, **kw: ([], ClaimExtractionResponse(detected_language="en", claims=[])),
     )
     monkeypatch.setattr(
         app,
