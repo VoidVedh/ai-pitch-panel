@@ -9,8 +9,10 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+import httpx
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, Response as RawResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -19,6 +21,15 @@ from pitch_panel.android_explorer import (
     explore_apk_with_appium,
     get_android_tooling_status,
     inspect_apk_bytes,
+)
+from pitch_panel.demo_sandbox import (
+    DEMO_COMMIT_SHA,
+    DEMO_DESCRIPTION,
+    DEMO_REPO_URL,
+    DEMO_TEST_ACCOUNT,
+    build_demo_router,
+    get_demo_repo_files,
+    static_recheck_file,
 )
 from pitch_panel.auth import (
     SESSION_COOKIE,
@@ -67,10 +78,10 @@ from pitch_panel.llm import SharkQuestionResponse, call_ollama_structured
 from pitch_panel.logging_config import safe_access_log_middleware
 from pitch_panel.panel import evaluate_employee_answer, run_panel_turn
 from pitch_panel.repo import read_repo_snapshot, validate_repo_url
-from pitch_panel.report import compute_readiness_and_report
+from pitch_panel.report import compute_readiness_and_report, render_report_markdown
 from pitch_panel.retrieval import retrieve_code_evidence
 from pitch_panel.routes_detector import detect_routes
-from pitch_panel.security import check_url as _sec_check_url, redact
+from pitch_panel.security import check_url as _sec_check_url, redact, scan_and_redact
 from pitch_panel.voice import get_voice_status, synthesize_speech_wav, transcribe_audio_bytes
 
 OLLAMA = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
@@ -95,6 +106,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="AI Pitch Panel", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.include_router(build_demo_router())
 app.middleware("http")(safe_access_log_middleware)
 
 
@@ -102,13 +114,23 @@ app.middleware("http")(safe_access_log_middleware)
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault(
-        "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'",
-    )
+    if request.url.path.startswith("/demo-app"):
+        # Demo sandbox can be framed ONLY by same-origin Pitch Room sandboxed preview
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'",
+        )
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+            "frame-src 'self'; frame-ancestors 'none'",
+        )
     return response
 
 
@@ -190,6 +212,12 @@ class Edit(BaseModel):
     note: str = ""
 
 
+class FileRecheckRequest(BaseModel):
+    index: int
+    file_path: str = Field(..., min_length=1, max_length=260)
+    symbol_hint: str = Field(default="", max_length=120)
+
+
 class RecheckRequest(BaseModel):
     approved_indices: list[int] | None = None
     use_browser: bool = True
@@ -259,6 +287,8 @@ def format_public_project(p: dict[str, Any]) -> dict[str, Any]:
         "commit_match": p.get("commit_match", "untested"),
         "indexed_chunks": p.get("indexed_chunks", 0),
         "has_test_creds": p.get("has_test_creds", False),
+        "is_demo": p.get("repo", "") == DEMO_REPO_URL,
+        "file_paths": sorted((p.get("files") or {}).keys())[:200],
         "exploration": p.get("exploration", {}),
         "features": feats,
         "questions": p.get("questions", []),
@@ -378,8 +408,36 @@ def serve_mediapipe_asset(asset_path: str):
 
 
 @app.get("/api/health")
-def api_health():
-    return {"status": "ok", "model": MODEL}
+def api_health(deep: bool = Query(default=False)):
+    db_ok = True
+    try:
+        with db_conn() as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception:
+        db_ok = False
+
+    mp_ready = (Path(__file__).parent / "data" / "mediapipe" / "face_landmarker.task").is_file()
+    voice_info = get_voice_status()
+    payload: dict[str, Any] = {
+        "status": "ok" if db_ok else "degraded",
+        "model": MODEL,
+        "database": "ok" if db_ok else "error",
+        "local_mediapipe_ready": mp_ready,
+        "local_voice": {
+            "stt_engine": voice_info["stt"]["engine"],
+            "tts_engine": voice_info["tts"]["engine"],
+            "audio_stored": False,
+        },
+    }
+    if deep:
+        ollama_ok = False
+        try:
+            r = httpx.get(f"{OLLAMA}/api/tags", timeout=1.5)
+            ollama_ok = r.status_code == 200
+        except Exception:
+            ollama_ok = False
+        payload["ollama_reachable"] = ollama_ok
+    return payload
 
 
 # ---------------- Local Voice Endpoints (Phase 5) ----------------
@@ -518,6 +576,39 @@ def create(x: Project, user: dict[str, Any] = Depends(require_csrf)):
     return _analyze_and_store_project(user["id"], x)
 
 
+@app.post("/api/projects/demo", dependencies=[Depends(rate_limit("project", 10, 60))])
+def create_demo_project(request: Request, user: dict[str, Any] = Depends(require_csrf)):
+    """Create and analyze the built-in TaskFlow sandbox project in one click using the real static & ChromaDB pipeline."""
+    raw_files = get_demo_repo_files()
+    redacted_files: dict[str, str] = {}
+    findings: list[dict[str, Any]] = []
+    for path, content in raw_files.items():
+        clean_text, f_list = scan_and_redact(content, filename_hint=path)
+        redacted_files[path] = clean_text
+        findings.extend(f_list)
+
+    detected = detect_routes(redacted_files)
+    pid = uuid.uuid4().hex
+    idx_info = index_project_code(pid, redacted_files)
+    origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+    test_creds_enc = encrypt_secret(json.dumps(DEMO_TEST_ACCOUNT))
+
+    proj = save_new_project(
+        pid=pid,
+        owner_id=user["id"],
+        repo_url=DEMO_REPO_URL,
+        live_url=origin,
+        description=DEMO_DESCRIPTION,
+        commit_sha=DEMO_COMMIT_SHA,
+        files=redacted_files,
+        features=detected,
+        secret_findings=findings,
+        indexed_chunks=int(idx_info.get("indexed_chunks", 0)),
+        test_creds_enc=test_creds_enc,
+    )
+    return format_public_project(proj)
+
+
 @app.post("/api/projects/jobs", status_code=202, dependencies=[Depends(rate_limit("project", 10, 60))])
 def create_project_job(x: Project, user: dict[str, Any] = Depends(require_csrf)):
     if not x.consent:
@@ -567,6 +658,7 @@ def api_save_test_account(pid: str, x: TestAccountCreds, user: dict[str, Any] = 
 @app.post("/api/projects/{pid}/recheck")
 def recheck(
     pid: str,
+    request: Request,
     body: RecheckRequest | None = None,
     user: dict[str, Any] = Depends(require_csrf),
 ):
@@ -576,13 +668,20 @@ def recheck(
     use_browser = body.use_browser if body is not None else True
     test_account = _decrypt_test_creds(p)
 
+    effective_allowed = set(ALLOWED)
+    if p.get("repo") == DEMO_REPO_URL:
+        demo_host = (urlparse(p.get("base", "")).hostname or "").lower()
+        req_host = (request.url.hostname or "").lower()
+        if demo_host and demo_host == req_host:
+            effective_allowed.add(demo_host)
+
     summary = explore_approved_workflows(
         project_id=pid,
         base_url=p["base"],
         repo_commit_sha=p.get("commit_sha", ""),
         features=p["features"],
         approved_indices=approved_indices,
-        allowed_hosts=ALLOWED,
+        allowed_hosts=effective_allowed,
         test_account=test_account,
         use_browser=use_browser,
     )
@@ -627,6 +726,22 @@ def edit(pid: str, x: Edit, user: dict[str, Any] = Depends(require_csrf)):
     # measured_status is intentionally preserved separately!
     update_project_fields(pid, features=p["features"])
     return format_public_project(_load_owned_project(pid, user))
+
+
+@app.post("/api/projects/{pid}/feature/recheck-file")
+def recheck_feature_file(pid: str, x: FileRecheckRequest, user: dict[str, Any] = Depends(require_csrf)):
+    """Point a fact-sheet feature to a specific repository file for read-only static rechecking.
+
+    Preserves `measured_status` separately and never executes repository code.
+    """
+    p = _load_owned_project(pid, user)
+    if not 0 <= x.index < len(p["features"]):
+        raise HTTPException(400, "Invalid feature index")
+    result = static_recheck_file(p.get("files") or {}, x.file_path, symbol_hint=x.symbol_hint)
+    feat = p["features"][x.index]
+    feat["employee_file_pointer"] = result
+    update_project_fields(pid, features=p["features"])
+    return {"recheck": result, "project": format_public_project(_load_owned_project(pid, user))}
 
 
 @app.post("/api/projects/{pid}/draft")
@@ -880,6 +995,38 @@ def api_retry_weak_sections(
 def report(pid: str, user: dict[str, Any] = Depends(require_user)):
     p = _load_owned_project(pid, user)
     return {**format_public_project(p), "coaching_report": compute_readiness_and_report(p)}
+
+
+@app.get("/api/projects/{pid}/report/export")
+def export_report(
+    pid: str,
+    format: str = Query(default="md", pattern="^(md|json)$"),
+    user: dict[str, Any] = Depends(require_user),
+):
+    """Export the project's rehearsal report as downloadable Markdown or JSON (excludes private browser delivery notes)."""
+    p = _load_owned_project(pid, user)
+    pub = format_public_project(p)
+    rep = compute_readiness_and_report(p)
+    safe_pid = "".join(ch for ch in pid if ch.isalnum() or ch in "-_")[:24] or "project"
+    if format == "json":
+        payload = json.dumps({"project": pub, "coaching_report": rep}, indent=2, ensure_ascii=False)
+        return RawResponse(
+            content=payload,
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="pitch-report-{safe_pid}.json"',
+                "Cache-Control": "no-store",
+            },
+        )
+    md = render_report_markdown(pub, rep)
+    return RawResponse(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="pitch-report-{safe_pid}.md"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 # ---------------- Android APK & Appium Endpoints (Phase 7) ----------------

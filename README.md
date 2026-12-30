@@ -97,10 +97,10 @@ flowchart TB
 
 | Area | Capabilities |
 | :--- | :--- |
-| **Route & Evidence Engine** | Prefix-aware AST/parser detection across **FastAPI**, **Flask Blueprints**, **Express**, **Django (`include()`)**, **Spring Boot**, **PHP/Laravel**, and **Next.js**. Unresolved prefixes stay `untested`. Isolated Playwright exploration with encrypted test-account login, PNG screenshots, deployed commit vs repo `HEAD` check, and 5-state fact sheet keeping `measured_status` separate from employee overrides. |
+| **Route & Evidence Engine** | Prefix-aware AST/parser detection across **FastAPI**, **Flask Blueprints**, **Express**, **Django (`include()`)**, **Spring Boot**, **PHP/Laravel**, and **Next.js**. Unresolved prefixes stay `untested`. Includes a **one-click built-in TaskFlow Demo Sandbox** (`/demo-app`), **"Point to File"** read-only static rechecks on any fact-sheet item, isolated Playwright exploration with encrypted test-account login, PNG screenshots, deployed commit vs repo `HEAD` check, and 5-state fact sheets keeping `measured_status` separate from employee overrides. |
 | **Five-Shark Panel** | Claim extraction -> per-claim evidence matching -> 5 separate shark evaluations (`Market`, `Code`, `UI/UX`, `Logic`, `Security`) with Ollama KV-cache prefix reuse -> visitor-weighted moderator (`client`, `investor`, `technical lead`, `auditor`), strict Pydantic validation + single retry, token budgeting & chunking, answer evaluation, and max-1 follow-up. |
 | **Multilingual Local Voice** | English, Hindi (हिन्दी), Marathi (मराठी), and mixed speech preserving English technical terms. Local **Faster-Whisper** in-memory STT and license-checked **Piper ONNX** TTS (`en_US-libritts_r-medium` CC-BY-4.0, `mr_IN-google-medium` CC-BY-SA-4.0), with typed input and on-screen text fallbacks. |
-| **Ethical Coaching & Report** | Opt-in local MediaPipe gaze monitor (`outputFaceBlendshapes: false`), acoustic RMS silence pauses, multilingual fillers, WPM, and deliberate restarts (**stuttering is never scored**). Explainable 0–100 readiness score, weak answers + better phrasing, security summary card, roadmap, progress across attempts, and one-click retry weak sections. |
+| **Ethical Coaching & Report** | Opt-in local MediaPipe gaze monitor (`outputFaceBlendshapes: false`), acoustic RMS silence pauses, multilingual fillers, WPM, and deliberate restarts (**stuttering is never scored**). Explainable 0–100 readiness score, weak answers + better phrasing, security summary card, roadmap, progress across attempts, one-click retry weak sections, **accessible Copy Outline**, and **downloadable Markdown / JSON coaching reports** (excluding private browser delivery metrics). |
 | **Production Security** | Never executes submitted repos or APKs; DNS-rebinding IP pinning + IPv4-mapped/metadata SSRF blocking; explicit user approval before GET probing; Argon2id + HttpOnly cookies + CSRF + rate limiting + Fernet encryption; privacy-safe JSON logs (zero secrets/pitch text); "Delete my data"; online SQLite/Chroma backup & restore. |
 | **Mobile Companion** | Safe static Android `.apk` analyzer (package, activities, sensitive permissions without host execution) and read-only W3C WebDriver **Appium** explorer skipping destructive controls. |
 
@@ -144,7 +144,7 @@ ollama pull bge-m3
 make dev
 ```
 
-Want to try it immediately against a real target app? In a second terminal, launch the included sample application (with router prefixes, working/broken endpoints, a test-account login flow, and a side-effectful `/api/v1/logout`):
+Want to try it immediately with zero setup? Sign in and click **Load Demo Project (TaskFlow)** right on the intake page to launch the built-in `/demo-app` sandbox (working tasks API, authenticated profile, failing `500` reports endpoint, side-effect `GET /logout` caution, and matched commit SHA) — or launch the standalone sample app in a second terminal:
 
 ```bash
 make sample   # Runs sample_app/main.py on http://127.0.0.1:8001

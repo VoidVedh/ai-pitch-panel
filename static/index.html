@@ -146,6 +146,69 @@
       border: 1px solid var(--border);
       object-fit: contain;
     }
+    .app-stage-frame iframe {
+      display: block;
+      inline-size: 100%;
+      block-size: 24rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #0f172a;
+    }
+    .section-stepper {
+      display: flex;
+      gap: .4rem;
+      overflow-x: auto;
+      padding-block-end: .25rem;
+      margin-block: .5rem .85rem;
+    }
+    .section-pill {
+      flex: none;
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      position: relative;
+      min-block-size: 40px;
+      padding: .4rem .8rem;
+      font-size: .9rem;
+    }
+    .section-pill[aria-pressed="true"] {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .section-pill[aria-pressed="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+      border-radius: 0 0 4px 4px;
+    }
+    .guide-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: .5rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: .55rem .8rem;
+      margin-block-end: .85rem;
+      font-size: .9rem;
+    }
+    .copy-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: .45rem;
+    }
+    .copy-tip {
+      font-size: .84rem;
+      color: var(--ok);
+      min-inline-size: 3.5rem;
+      opacity: 0;
+      transition: opacity .15s;
+    }
+    .copy-tip.show { opacity: 1; }
+    .copy-tip.err { color: var(--danger); }
     .camera-corner {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -248,7 +311,7 @@
     }
     .fact-row {
       display: grid;
-      grid-template-columns: auto auto minmax(0, 1fr);
+      grid-template-columns: auto auto minmax(0, 1fr) auto;
       gap: .6rem;
       align-items: center;
       padding: .55rem 0;
@@ -384,7 +447,13 @@
       </section>
 
       <section class="card" aria-labelledby="submit-heading">
-        <h2 id="submit-heading">1. Submit a project</h2>
+        <div class="row" style="justify-content: space-between; margin-block-end: .5rem;">
+          <h2 id="submit-heading" style="margin: 0;">1. Submit a project</h2>
+          <button type="button" id="load-demo-btn" class="secondary">Load Demo Project (TaskFlow)</button>
+        </div>
+        <p class="hint" style="margin-top: 0;">
+          Submit any GitHub repo and allowlisted live app, or click <strong>Load Demo Project</strong> to try the full pipeline offline with working, failing, and caution routes.
+        </p>
         <form id="project-form" aria-labelledby="submit-heading">
           <div class="field">
             <label for="repo">GitHub repository URL</label>
@@ -459,7 +528,13 @@
         </div>
 
         <div class="card">
-          <h2>3. Pitch outline</h2>
+          <div class="row" style="justify-content: space-between; margin-block-end: .5rem;">
+            <h2 style="margin: 0;">3. Pitch outline</h2>
+            <span class="copy-wrap">
+              <button type="button" id="copy-outline-btn" class="secondary" command="--copy" commandfor="outline">Copy outline</button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </div>
           <pre id="outline"></pre>
         </div>
 
@@ -471,13 +546,19 @@
             <div class="app-view-centre">
               <div class="row" style="justify-content: space-between;">
                 <h3 style="margin: 0;">Live app view</h3>
-                <div id="stage-shot-tabs" class="row" aria-label="Captured app views"></div>
+                <div class="row">
+                  <button type="button" id="stage-mode-shots" class="secondary" aria-pressed="true" style="min-block-size:36px;padding:.25rem .65rem;">Screenshots</button>
+                  <button type="button" id="stage-mode-live" class="secondary" aria-pressed="false" hidden style="min-block-size:36px;padding:.25rem .65rem;">Interactive sandbox</button>
+                  <a id="stage-open-link" class="hint" target="_blank" rel="noopener noreferrer" hidden>Open live app ↗</a>
+                </div>
               </div>
+              <div id="stage-shot-tabs" class="row" aria-label="Captured app views"></div>
               <div id="app-stage-frame" class="app-stage-frame">
                 <p id="stage-placeholder" class="hint">
                   Run <strong>Demo check</strong> above to capture live screenshots of your approved workflows here during rehearsal.
                 </p>
                 <img id="stage-img" hidden alt="Captured live application screen">
+                <iframe id="stage-iframe" title="Interactive live application sandbox preview" sandbox="allow-scripts allow-forms allow-same-origin" hidden></iframe>
                 <p id="stage-caption" class="hint" hidden></p>
               </div>
             </div>
@@ -510,6 +591,12 @@
           </div>
 
           <!-- Pitch Controls -->
+          <div class="section-stepper" id="section-stepper" role="group" aria-label="Pitch outline sections"></div>
+          <div class="guide-strip">
+            <span id="section-guide-text"></span>
+            <span id="doubt-meter" class="badge badge-muted">0 / 2 doubts used</span>
+          </div>
+
           <form id="pitch-form">
             <div class="grid-3">
               <div class="field">
@@ -570,6 +657,7 @@
             <div class="row" style="justify-content: space-between;">
               <h3>Rehearsal report &amp; readiness</h3>
               <div class="row">
+                <button type="button" id="download-report-btn" class="secondary">Download report (.md)</button>
                 <button type="button" id="save-attempt-btn" class="secondary">Save attempt score</button>
                 <button type="button" id="retry-weak-btn">Retry weak sections</button>
               </div>
@@ -622,6 +710,27 @@
     <form method="dialog" class="row" style="justify-content: flex-end; margin-top: 1rem;">
       <button value="cancel" class="secondary" autofocus>Cancel</button>
       <button value="confirm">Allow camera</button>
+    </form>
+  </dialog>
+
+  <dialog id="file-recheck-dialog" aria-labelledby="file-recheck-title">
+    <h1 id="file-recheck-title" style="font-size:1.25rem;">Point feature to a repository file</h1>
+    <p class="hint">Read-only static check against your scanned repository snapshot. Submitted code is never executed, and measured live status stays separate.</p>
+    <p id="file-recheck-feature-label" style="font-weight:600;"></p>
+    <form id="file-recheck-form">
+      <div class="field">
+        <label for="file-recheck-path">Relative file path</label>
+        <input type="text" id="file-recheck-path" list="repo-files-datalist" placeholder="backend/routers/tasks.py" autocomplete="off" autofocus required>
+        <datalist id="repo-files-datalist"></datalist>
+      </div>
+      <div class="field">
+        <label for="file-recheck-hint">Optional symbol or keyword hint</label>
+        <input type="text" id="file-recheck-hint" placeholder="e.g. create_task or /tasks" autocomplete="off">
+      </div>
+      <div class="row" style="justify-content: flex-end; margin-top: 1rem;">
+        <button type="button" id="file-recheck-cancel" class="secondary">Cancel</button>
+        <button type="submit" id="file-recheck-submit">Recheck file statically</button>
+      </div>
     </form>
   </dialog>
 

@@ -20,6 +20,14 @@ const SHARK_META = [
   { name: 'Security', role: 'Access & Data', svg: '<svg aria-hidden="true" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="currentColor" opacity="0.14"/><path d="M24 11l11 4v9c0 7-4.5 11.5-11 14-6.5-2.5-11-7-11-14v-9z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><path d="M19 24l3.5 3.5L30 20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
 ];
 const SHARK_NAMES = SHARK_META.map((s) => s.name);
+const PITCH_SECTIONS = ['Problem', 'Demo', 'Proof', 'Limits', 'Next step'];
+const SECTION_GUIDES = {
+  Problem: 'Guide: State who hits this problem, how often it happens, and what it costs today.',
+  Demo: 'Guide: Walk through only verified working workflows first; clearly label partial or planned items.',
+  Proof: 'Guide: Cite concrete observed evidence, test results, latency, or real user metrics.',
+  Limits: 'Guide: Be upfront about partial endpoints, security boundaries, and scale limits.',
+  'Next step': 'Guide: Propose a dated pilot, success metric, named owner, and follow-up review.',
+};
 
 let currentUser = null;
 let csrfToken = null;
@@ -27,6 +35,8 @@ let projectId = null;
 let currentProject = null;
 let activeQuestion = null;
 let currentSection = 'Problem';
+let stageMode = 'shots';
+let recheckFeatureIndex = null;
 let spokenWords = 0;
 let micActive = false;
 let audioContext = null;
@@ -553,14 +563,40 @@ function renderProject(p) {
 
   // Update centre App View stage inside Pitch Room
   const stageTabs = $('stage-shot-tabs');
+  const openLink = $('stage-open-link');
+  const liveModeBtn = $('stage-mode-live');
+  if (openLink) {
+    const liveHref = p.is_demo ? '/demo-app' : p.base;
+    if (liveHref) {
+      openLink.href = liveHref;
+      openLink.hidden = false;
+    } else {
+      openLink.hidden = true;
+    }
+  }
+  if (liveModeBtn) {
+    liveModeBtn.hidden = !p.is_demo;
+    if (!p.is_demo) stageMode = 'shots';
+  }
+  if ($('stage-iframe')) {
+    if (p.is_demo) {
+      if ($('stage-iframe').getAttribute('src') !== '/demo-app') {
+        $('stage-iframe').src = '/demo-app';
+      }
+    } else {
+      $('stage-iframe').removeAttribute('src');
+    }
+  }
   if (stageTabs) {
     stageTabs.replaceChildren();
     if (!shots.length) {
-      $('stage-placeholder').hidden = false;
       $('stage-img').hidden = true;
       $('stage-caption').hidden = true;
+      $('stage-placeholder').hidden = stageMode === 'live' && p.is_demo;
     } else {
       const showShot = (s) => {
+        stageMode = 'shots';
+        syncStageVisibility();
         $('stage-placeholder').hidden = true;
         $('stage-img').src = s.url;
         $('stage-img').alt = `Live app view of ${s.path}`;
@@ -580,6 +616,18 @@ function renderProject(p) {
         if (i === 0) showShot(s);
       });
     }
+  }
+  syncStageVisibility();
+
+  // Populate datalist for "Point to file" static recheck dialog
+  const fileDatalist = $('repo-files-datalist');
+  if (fileDatalist) {
+    fileDatalist.replaceChildren();
+    (p.file_paths || []).forEach((fp) => {
+      const opt = document.createElement('option');
+      opt.value = fp;
+      fileDatalist.append(opt);
+    });
   }
 
   // Sync server-persisted drafts into local store
@@ -669,8 +717,24 @@ function renderProject(p) {
         warn.textContent = f.risk_warning;
         info.append(warn);
       }
+      if (f.employee_file_pointer && f.employee_file_pointer.file_path) {
+        const ptr = f.employee_file_pointer;
+        const firstHit = (ptr.matches && ptr.matches[0]) ? ` (line ${ptr.matches[0].line}: ${ptr.matches[0].text})` : '';
+        const ptrEl = document.createElement('div');
+        ptrEl.className = 'hint';
+        ptrEl.textContent = `Employee file pointer (read-only static check): ${ptr.file_path} · ${ptr.line_count} lines${firstHit}`;
+        info.append(ptrEl);
+      }
 
-      row.append(chkWrap, sel, info);
+      const ptrBtn = document.createElement('button');
+      ptrBtn.type = 'button';
+      ptrBtn.className = 'secondary';
+      ptrBtn.style.minBlockSize = '38px';
+      ptrBtn.style.padding = '.25rem .6rem';
+      ptrBtn.textContent = 'Point to file';
+      ptrBtn.addEventListener('click', () => openFileRecheckDialog(idx, f));
+
+      row.append(chkWrap, sel, info, ptrBtn);
       factsEl.append(row);
     });
   }
@@ -679,13 +743,72 @@ function renderProject(p) {
   currentSection = $('section').value;
   $('active-section-label').textContent = currentSection;
   $('text').value = draftStore.load(projectId, currentSection);
+  renderSectionStepper();
 }
 
-$('text').addEventListener('input', () => {
-  if (projectId) draftStore.save(projectId, currentSection, $('text').value);
-});
+function syncStageVisibility() {
+  const isDemo = Boolean(currentProject?.is_demo);
+  const shots = currentProject?.screenshots || [];
+  const showLive = stageMode === 'live' && isDemo;
+  $('stage-mode-shots')?.setAttribute('aria-pressed', String(!showLive));
+  $('stage-mode-live')?.setAttribute('aria-pressed', String(showLive));
+  if ($('stage-iframe')) $('stage-iframe').hidden = !showLive;
+  if ($('stage-shot-tabs')) $('stage-shot-tabs').hidden = showLive;
+  if (showLive) {
+    if ($('stage-img')) $('stage-img').hidden = true;
+    if ($('stage-placeholder')) $('stage-placeholder').hidden = true;
+    if ($('stage-caption')) {
+      $('stage-caption').textContent = 'Interactive sandbox preview of /demo-app (same-origin, sandboxed).';
+      $('stage-caption').hidden = false;
+    }
+  } else {
+    if (!shots.length) {
+      if ($('stage-img')) $('stage-img').hidden = true;
+      if ($('stage-caption')) $('stage-caption').hidden = true;
+      if ($('stage-placeholder')) $('stage-placeholder').hidden = false;
+    } else {
+      if ($('stage-img')) $('stage-img').hidden = false;
+      if ($('stage-caption')) $('stage-caption').hidden = false;
+      if ($('stage-placeholder')) $('stage-placeholder').hidden = true;
+    }
+  }
+}
 
-$('section').addEventListener('change', async () => {
+function renderSectionStepper() {
+  const stepper = $('section-stepper');
+  if (!stepper) return;
+  stepper.replaceChildren();
+  const activeAttemptId = currentProject?.active_attempt_id;
+  const qs = (currentProject?.questions || []).filter(
+    (q) => !activeAttemptId || q.attempt_id === activeAttemptId,
+  );
+  const turns = (currentProject?.pitch_history || []).filter(
+    (t) => !activeAttemptId || t.attempt_id === activeAttemptId,
+  );
+
+  PITCH_SECTIONS.forEach((sec) => {
+    const practiced = turns.some((t) => t.section === sec);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'section-pill';
+    btn.setAttribute('aria-pressed', String(sec === currentSection));
+    btn.textContent = practiced ? `✓ ${sec}` : sec;
+    btn.addEventListener('click', () => switchPitchSection(sec));
+    stepper.append(btn);
+  });
+
+  const usedInSection = qs.filter((q) => q.section === currentSection).length;
+  if ($('section-guide-text')) {
+    $('section-guide-text').textContent = SECTION_GUIDES[currentSection] || '';
+  }
+  if ($('doubt-meter')) {
+    $('doubt-meter').textContent = `${usedInSection} / 2 doubts used in ${currentSection}`;
+    $('doubt-meter').className = usedInSection >= 2 ? 'badge badge-warn' : 'badge badge-muted';
+  }
+}
+
+function switchPitchSection(nextSec) {
+  if (nextSec === currentSection) return;
   const outgoing = currentSection;
   const outgoingText = $('text').value;
   if (projectId) {
@@ -695,10 +818,146 @@ $('section').addEventListener('change', async () => {
       body: { section: outgoing, text: outgoingText },
     }).catch(() => {});
   }
-  currentSection = $('section').value;
+  currentSection = nextSec;
+  $('section').value = nextSec;
   $('active-section-label').textContent = currentSection;
   $('text').value = projectId ? draftStore.load(projectId, currentSection) : '';
   $('interim-text').textContent = '';
+  renderSectionStepper();
+}
+
+const fileRecheckDialog = $('file-recheck-dialog');
+function openFileRecheckDialog(idx, feat) {
+  if (!fileRecheckDialog) return;
+  recheckFeatureIndex = idx;
+  $('file-recheck-feature-label').textContent = `Feature: ${feat.name}`;
+  const defaultPath = (feat.employee_file_pointer?.file_path)
+    || (feat.evidence && feat.evidence.includes(':') ? feat.evidence.split(':')[0] : '');
+  $('file-recheck-path').value = defaultPath;
+  $('file-recheck-hint').value = '';
+  fileRecheckDialog.showModal();
+}
+
+$('file-recheck-cancel')?.addEventListener('click', () => fileRecheckDialog?.close());
+$('file-recheck-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!projectId || recheckFeatureIndex === null) return;
+  const filePath = $('file-recheck-path').value.trim();
+  const hint = $('file-recheck-hint').value.trim();
+  if (!filePath) return;
+  await withLoading($('file-recheck-submit'), 'Rechecking…', async () => {
+    const res = await api(`/api/projects/${projectId}/feature/recheck-file`, {
+      method: 'POST',
+      body: { index: recheckFeatureIndex, file_path: filePath, symbol_hint: hint },
+    });
+    fileRecheckDialog.close();
+    renderProject(res.project);
+    setStatus(
+      `Static read-only recheck of ${res.recheck.file_path} found ${res.recheck.matches.length} symbol(s) across ${res.recheck.line_count} lines.`,
+      false,
+    );
+  });
+});
+
+// Accessible Copy Button using Invoker Commands + CommandEvent feature-detect fallback (Modern Web Guidance)
+const copyTimers = new WeakMap();
+let lastCopyAnnounce = '';
+
+function reportCopyStatus(button, ok) {
+  const tip = button.nextElementSibling;
+  if (!tip) return;
+  clearTimeout(copyTimers.get(button));
+  let msg = ok ? 'Copied' : 'Copy failed';
+  if (msg === lastCopyAnnounce) msg += '\u00A0';
+  lastCopyAnnounce = msg;
+  tip.classList.toggle('err', !ok);
+  tip.classList.add('show');
+  tip.textContent = '';
+  requestAnimationFrame(() => { tip.textContent = msg; });
+  copyTimers.set(button, setTimeout(() => {
+    tip.classList.remove('show', 'err');
+    tip.textContent = '';
+  }, 2200));
+}
+
+async function copyTargetText(button, target) {
+  const text = target.matches('input, textarea') ? target.value : (target.innerText || target.textContent || '').trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCopyStatus(button, true);
+  } catch (_) {
+    reportCopyStatus(button, false);
+  }
+}
+
+document.addEventListener('command', (event) => {
+  if (event.command === '--copy' && event.source && event.target) {
+    copyTargetText(event.source, event.target);
+  }
+}, true);
+
+if (!('CommandEvent' in window)) {
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented) return;
+    const btn = event.target.closest('button[command="--copy"]');
+    if (!btn) return;
+    const target = document.getElementById(btn.getAttribute('commandfor') || '');
+    if (target) copyTargetText(btn, target);
+  });
+}
+
+$('stage-mode-shots')?.addEventListener('click', () => {
+  stageMode = 'shots';
+  syncStageVisibility();
+});
+
+$('stage-mode-live')?.addEventListener('click', () => {
+  if (!currentProject?.is_demo) return;
+  stageMode = 'live';
+  syncStageVisibility();
+});
+
+$('load-demo-btn')?.addEventListener('click', async () => {
+  await withLoading($('load-demo-btn'), 'Loading demo sandbox…', async () => {
+    setStatus('Analyzing built-in TaskFlow demo sandbox (routes, secret scan, ChromaDB)…', true, 50);
+    const proj = await api('/api/projects/demo', { method: 'POST' });
+    stageMode = 'live';
+    renderProject(proj);
+    await loadProjectsList();
+    setStatus(
+      'Loaded TaskFlow Demo Sandbox! Click "Select safe GET routes" → "Run demo check" or start pitching right away.',
+      false,
+    );
+  });
+});
+
+$('download-report-btn')?.addEventListener('click', async () => {
+  if (!projectId) return;
+  await withLoading($('download-report-btn'), 'Exporting…', async () => {
+    const res = await fetch(`/api/projects/${projectId}/report/export?format=md`, {
+      credentials: 'same-origin',
+    });
+    if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pitch-report-${projectId.slice(0, 8)}.md`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatus('Downloaded Markdown coaching report (private delivery notes excluded).', false);
+  });
+});
+
+$('text').addEventListener('input', () => {
+  if (projectId) draftStore.save(projectId, currentSection, $('text').value);
+});
+
+$('section').addEventListener('change', () => {
+  switchPitchSection($('section').value);
 });
 
 // Submit project via background job with live progress polling
@@ -1207,6 +1466,7 @@ $('retry-weak-btn').addEventListener('click', async () => {
     $('active-section-label').textContent = currentSection;
     $('text').value = '';
     $('text').focus();
+    renderSectionStepper();
     renderActiveQuestion(null);
     setStatus(`New attempt started! Focus on weak section(s): ${res.weak_sections.join(', ')}.`, false);
   });

@@ -244,3 +244,115 @@ def compute_readiness_and_report(project: dict[str, Any]) -> dict[str, Any]:
             "are computed locally in your browser and never stored on the server or shared."
         ),
     }
+
+
+def render_report_markdown(project: dict[str, Any], report: dict[str, Any]) -> str:
+    """Render a clean, shareable Markdown coaching report.
+
+    Privacy guarantee: Server exports NEVER contain private browser delivery metrics,
+    raw secret values, audio, or video.
+    """
+    lines: list[str] = [
+        f"# AI Pitch Panel — Rehearsal Report",
+        "",
+        f"- **Project:** {project.get('description', 'Untitled project')}",
+        f"- **Repository:** `{project.get('repo', '')}`",
+        f"- **Live App:** `{project.get('base', '')}`",
+        f"- **Repo Commit:** `{project.get('commit_sha') or 'unknown'}`",
+        f"- **Deployed Commit Match:** `{project.get('commit_match') or 'untested'}`",
+        f"- **Readiness Score:** **{report.get('readiness_score', 0)} / 100**",
+        "",
+        "> **Coaching Note:** This report is an evidence-backed rehearsal guide, not a lie detector or employee surveillance scorecard.",
+        "",
+        "## Score Breakdown",
+        "",
+        "| Category | Points | Reason |",
+        "| --- | ---: | --- |",
+    ]
+
+    for r in report.get("readiness_reasons") or []:
+        reason = str(r.get("reason", "")).replace("|", "\\|")
+        lines.append(f"| {r.get('category', '')} | {r.get('points', 0)} / {r.get('max_points', 0)} | {reason} |")
+
+    lines.extend(["", "## Fact Sheet Summary", ""])
+    feats = project.get("features") or []
+    if not feats:
+        lines.append("- No static routes detected; code-only evidence used.")
+    else:
+        lines.append("| Route / Feature | Status | Measured | Evidence |")
+        lines.append("| --- | --- | --- | --- |")
+        for f in feats[:40]:
+            name = str(f.get("name", "")).replace("|", "\\|")
+            status = str(f.get("status", "untested"))
+            measured = str(f.get("measured_status") or "untested")
+            ev = str(f.get("evidence", "")).replace("|", "\\|")
+            ptr = f.get("employee_file_pointer")
+            if isinstance(ptr, dict) and ptr.get("file_path"):
+                ev += f" · Employee file pointer: `{ptr['file_path']}`"
+            lines.append(f"| `{name}` | {status} | {measured} | {ev} |")
+
+    lines.extend(["", "## Weak or Incomplete Answers & Better Phrasing", ""])
+    weak = report.get("weak_answers") or []
+    if not weak:
+        lines.append("- No weak or incomplete answers recorded in this attempt.")
+    else:
+        for w in weak:
+            lines.extend(
+                [
+                    f"### {w.get('shark', 'Shark')} ({w.get('section', '')}) — `{str(w.get('verdict', '')).upper()}`",
+                    f"- **Question:** {w.get('question', '')}",
+                    f"- **Cited Evidence:** {w.get('evidence', '')}",
+                    f"- **Feedback:** {w.get('feedback', '')}",
+                    f"- **Stronger Phrasing:** {w.get('better_answer', '')}",
+                    "",
+                ]
+            )
+
+    sec = report.get("security_summary") or {}
+    lines.extend(
+        [
+            "## Security Hygiene Summary",
+            "",
+            f"- **Redacted Secrets in Repo:** {sec.get('redacted_secrets_count', 0)} (values are never exported)",
+            f"- **Risky Side-Effect GET Routes:** {len(sec.get('risky_get_routes') or [])}",
+            f"- **Unresolved Router Prefixes:** {sec.get('unresolved_prefix_routes_count', 0)}",
+            f"- **Deployed vs. Repo Commit:** `{sec.get('commit_match', 'untested')}`",
+            f"- **Security Shark Doubts:** {len(sec.get('security_shark_doubts') or [])}",
+            "",
+            "## Actionable Roadmap",
+            "",
+        ]
+    )
+    for idx, step in enumerate(report.get("roadmap") or [], start=1):
+        lines.append(f"{idx}. {step}")
+
+    prog = report.get("attempt_progress") or []
+    if prog:
+        lines.extend(
+            [
+                "",
+                "## Progress Across Attempts",
+                "",
+                "| Attempt | Visitor | Language | Score | Change | Strong Answers |",
+                "| --- | --- | --- | ---: | ---: | ---: |",
+            ]
+        )
+        for a in prog:
+            score_str = f"{a['readiness_score']}/100" if a.get("readiness_score") is not None else "—"
+            delta = a.get("delta")
+            delta_str = "—" if delta is None else (f"+{delta}" if delta >= 0 else str(delta))
+            active_tag = " (current)" if a.get("is_active") else ""
+            lines.append(
+                f"| #{a.get('attempt_number')}{active_tag} | {a.get('visitor')} | {a.get('language')} | "
+                f"{score_str} | {delta_str} | {a.get('strong_answers', 0)}/{a.get('questions_count', 0)} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "---",
+            f"*{report.get('privacy_guarantee', 'Private browser delivery metrics are excluded from server exports.')}*",
+            "",
+        ]
+    )
+    return "\n".join(lines)

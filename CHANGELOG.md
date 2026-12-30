@@ -2,6 +2,15 @@
 
 All notable changes to **AI Pitch Panel** are documented in this file.
 
+## [1.1.0] — 2026-12-30
+
+### Added
+- **One-Click TaskFlow Demo Sandbox (`POST /api/projects/demo` + `/demo-app`)**: Built-in self-contained sandbox app and multi-file repo snapshot so new users can experience static route detection, ChromaDB indexing, authenticated Playwright demo checks, interactive sandbox preview, 5-shark pitching, and readiness reporting in one click without running a second server.
+- **"Point to File" Read-Only Static Recheck (`POST /api/projects/{pid}/feature/recheck-file`)**: Native accessible `<dialog>` with repository path autocomplete letting employees attach static file/line pointers to fact-sheet items without modifying `measured_status` or executing code.
+- **Downloadable Coaching Reports (`GET /api/projects/{pid}/report/export`) & Accessible Copy Outline**: Export shareable Markdown (`.md`) or JSON reports (strictly excluding private client-side delivery metrics and secret values), plus one-click accessible Pitch Outline copying.
+- **Pitch Room UX Upgrades**: Interactive 5-section stepper pills synced with section guides and a live `X / 2` doubt meter, plus a stage switcher toggling between captured Playwright screenshots and a sandboxed live preview.
+- **Enhanced Health Telemetry (`GET /api/health`)**: Reports database health, local voice engine status (`audio_stored: false`), local MediaPipe asset availability, and optional `?deep=1` Ollama reachability.
+
 ## [1.0.0] — 2026-12-30
 
 ### Added
