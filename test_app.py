@@ -1,4 +1,4 @@
-"""Phase 1 test suite covering every known bug fix."""
+"""Phase 1 bug-fix test suite (adapted to run cleanly with Phase 2 SQLite + auth foundation)."""
 
 from __future__ import annotations
 
@@ -6,19 +6,30 @@ import concurrent.futures
 import json
 import socket
 import time
-from typing import Any
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 import app
+from pitch_panel.auth import RATE_LIMITER, register_user
 from pitch_panel.budget import build_budgeted_payload, chunk_text, estimate_tokens
+from pitch_panel.db import init_db, load_project, save_new_project
 from pitch_panel.llm import ClaimExtractionResponse, ExtractedClaim, SharkQuestionResponse, call_ollama_structured
 from pitch_panel.probe import probe_approved_features
 from pitch_panel.retrieval import retrieve_code_evidence
 from pitch_panel.routes_detector import detect_routes
-from pitch_panel.security import resolve_and_pin_url, safe_http_get, scan_and_redact
+from pitch_panel.security import safe_http_get, scan_and_redact
+
+
+@pytest.fixture
+def isolated_db(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_pitch.db"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    RATE_LIMITER.reset()
+    init_db(db_file)
+    return db_file
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +80,6 @@ def test_url_dns_error_returns_clean_400(monkeypatch):
 def test_url_blocks_ipv4_mapped_and_external_dns_rebinding(monkeypatch):
     app.ALLOWED = {"rebind.example.com"}
 
-    # External domain resolving to IPv4-mapped metadata address -> blocked
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -79,7 +89,6 @@ def test_url_blocks_ipv4_mapped_and_external_dns_rebinding(monkeypatch):
         app.check_url("http://rebind.example.com/health")
     assert exc.value.status_code == 400
 
-    # External domain resolving to loopback (127.0.0.1) -> blocked (rebinding to internal host)
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -91,7 +100,6 @@ def test_url_blocks_ipv4_mapped_and_external_dns_rebinding(monkeypatch):
 
 
 def test_safe_http_get_pins_resolved_ip_against_dns_rebinding(monkeypatch):
-    """Even if a second DNS lookup would return 169.254.169.254, safe_http_get connects to the pinned safe IP."""
     calls = {"dns": 0}
     seen_requests: list[tuple[str, dict[str, str]]] = []
 
@@ -115,7 +123,7 @@ def test_safe_http_get_pins_resolved_ip_against_dns_rebinding(monkeypatch):
             client=mock_client,
         )
     assert resp.status_code == 200
-    assert calls["dns"] == 1  # DNS resolved strictly ONCE
+    assert calls["dns"] == 1
     assert seen_requests[0][0].startswith("http://93.184.216.34/health")
     assert seen_requests[0][1]["host"] == "app.example.com"
 
@@ -145,13 +153,11 @@ def test_redacts_secrets_without_damaging_normal_code():
     )
     redacted, findings = scan_and_redact(sample, filename_hint="auth.py")
 
-    # Normal code must remain completely intact!
     assert "bcrypt.hashpw(raw_password, salt)" in redacted
     assert 'token_type = "bearer"' in redacted
     assert 'os.environ.get("SECRET_KEY")' in redacted
     assert 'Header(alias="X-API-Key")' in redacted
 
-    # Real secrets must ALL be gone!
     for secret_val in (
         "hunter2abc",
         "AKIA" + "IOSFODNN7EXAMPLE",
@@ -164,7 +170,6 @@ def test_redacts_secrets_without_damaging_normal_code():
     ):
         assert secret_val not in redacted
     assert len(findings) >= 6
-    # Findings metadata must never leak secret values
     assert all("secret_value" not in f for f in findings)
 
 
@@ -174,7 +179,6 @@ def test_redacts_secrets_without_damaging_normal_code():
 
 def test_route_detection_handles_fastapi_flask_express_prefixes_and_unresolved():
     files = {
-        # FastAPI multi-file router with both APIRouter(prefix) and include_router(prefix)
         "backend/main.py": (
             "from fastapi import FastAPI\n"
             "from backend.routes import users\n"
@@ -201,7 +205,6 @@ def test_route_detection_handles_fastapi_flask_express_prefixes_and_unresolved()
             "@orphan.get('/ping')\n"
             "def ping(): return 'pong'\n"
         ),
-        # Flask Blueprint with url_prefix and register_blueprint
         "flask_app/server.py": (
             "from flask import Flask\n"
             "from flask_app.admin_bp import bp\n"
@@ -214,7 +217,6 @@ def test_route_detection_handles_fastapi_flask_express_prefixes_and_unresolved()
             "@bp.route('/metrics', methods=['GET'])\n"
             "def metrics(): return {}\n"
         ),
-        # Express multi-file router with app.use('/api/v1', ...)
         "web/server.js": (
             "const express = require('express');\n"
             "const itemsRouter = require('./routes/items');\n"
@@ -232,19 +234,13 @@ def test_route_detection_handles_fastapi_flask_express_prefixes_and_unresolved()
     routes = detect_routes(files)
     by_path = {(r["framework"], r["path"]): r for r in routes}
 
-    # FastAPI resolved prefix: /api/v1 + /users + /list
     assert ("fastapi", "/api/v1/users/list") in by_path
     assert by_path[("fastapi", "/api/v1/users/list")]["prefix_resolved"] is True
-
-    # Flask resolved prefix: register_blueprint overrides Blueprint default -> /v2/admin/metrics
     assert ("flask", "/v2/admin/metrics") in by_path
     assert by_path[("flask", "/v2/admin/metrics")]["prefix_resolved"] is True
-
-    # Express resolved prefix: /api/v1 + /catalog
     assert ("express", "/api/v1/catalog") in by_path
     assert by_path[("express", "/api/v1/catalog")]["prefix_resolved"] is True
 
-    # Dynamic prefix and unmounted router MUST be marked unresolved & untested
     dyn_routes = [r for r in routes if "secret-path" in r["path"]]
     assert dyn_routes and dyn_routes[0]["prefix_resolved"] is False
     assert dyn_routes[0]["status"] == "untested"
@@ -253,7 +249,6 @@ def test_route_detection_handles_fastapi_flask_express_prefixes_and_unresolved()
     assert orphan_routes and orphan_routes[0]["prefix_resolved"] is False
     assert orphan_routes[0]["status"] == "untested"
 
-    # Attempting to probe unresolved routes even if approved=True keeps them untested
     for r in dyn_routes + orphan_routes:
         r["approved"] = True
     probe_approved_features("http://127.0.0.1:9999", routes, allowed_hosts={"127.0.0.1"})
@@ -278,10 +273,8 @@ def test_devanagari_only_pitch_finds_code_evidence():
         ),
     }
 
-    # 100% Devanagari Hindi pitch (zero Latin letters!)
     hindi_pitch = "हमारा सिस्टम उपयोगकर्ता लॉगिन और पासवर्ड सुरक्षा के साथ रिपोर्ट डाउनलोड करता है।"
 
-    # Fake claim extractor mimicking real LLM returning English technical terms
     def fake_llm_caller(system, user, schema):
         return ClaimExtractionResponse(
             detected_language="hi",
@@ -303,14 +296,13 @@ def test_devanagari_only_pitch_finds_code_evidence():
         files,
         hindi_pitch,
         llm_caller=fake_llm_caller,
-        embed_fn=lambda texts: None,  # test even when embeddings are offline
+        embed_fn=lambda texts: None,
     )
     joined = "\n".join(snippets_list)
     assert claims_res.detected_language == "hi"
     assert "auth/login.py" in joined
     assert "reports/export.py" in joined
 
-    # Also verify pure Devanagari Marathi pitch WITHOUT LLM (fallback Indic technical bridge!)
     marathi_pitch = "आमचा अ‍ॅप वापरकर्ता लॉगिन, पासवर्ड सुरक्षित ठेवतो आणि अहवाल तयार करतो."
     snippets_fallback, _ = retrieve_code_evidence(
         files,
@@ -330,9 +322,7 @@ def test_devanagari_only_pitch_finds_code_evidence():
 def test_model_output_validation_retries_once_and_succeeds():
     responses = iter(
         [
-            # Attempt 1: invalid shark name & missing required fields
             json.dumps({"shark": "Finance", "question": "How much?"}),
-            # Attempt 2: valid strict schema
             json.dumps(
                 {
                     "shark": "Market",
@@ -365,26 +355,31 @@ def test_model_output_validation_fails_clearly_after_one_retry():
 
     with pytest.raises(HTTPException) as exc:
         call_ollama_structured("sys", "usr", SharkQuestionResponse, max_retries=1, transport_fn=always_bad)
-    assert calls["count"] == 2  # initial attempt + 1 retry
+    assert calls["count"] == 2
     assert exc.value.status_code == 502
     assert "schema validation" in exc.value.detail.lower()
 
 
 # ---------------------------------------------------------------------------
-# Bug 6: Concurrent clicks cannot exceed two questions per section
+# Bug 6: Concurrent clicks cannot exceed two questions per section (SQLite + lock)
 # ---------------------------------------------------------------------------
 
-def test_two_questions_per_section_and_concurrency_safe(monkeypatch):
-    app.DB["t_conc"] = {
-        "files": {},
-        "features": [],
-        "questions": [],
-        "drafts": {},
-        "pitch_history": [],
-    }
+def test_two_questions_per_section_and_concurrency_safe(isolated_db, monkeypatch):
+    user = register_user("alice@example.com", "Alice Dev", "StrongPass123!")
+    proj = save_new_project(
+        owner_id=user["id"],
+        repo_url="https://github.com/org/demo",
+        live_url="http://127.0.0.1:8001",
+        description="Demo app",
+        commit_sha="abc123",
+        files={},
+        features=[],
+        secret_findings=[],
+    )
+    pid = proj["id"]
     counter = {"n": 0}
 
-    def slow_model(system, user):
+    def slow_model(system, user_payload):
         time.sleep(0.04)
         counter["n"] += 1
         return {
@@ -404,33 +399,41 @@ def test_two_questions_per_section_and_concurrency_safe(monkeypatch):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         futs = [
-            pool.submit(app.pitch, "t_conc", app.Pitch(section="Demo", text=f"pitch attempt {i}"))
+            pool.submit(app.pitch, pid, app.Pitch(section="Demo", text=f"pitch attempt {i}"), user)
             for i in range(6)
         ]
         results = [f.result() for f in futs]
 
-    asked_in_demo = [q for q in app.DB["t_conc"]["questions"] if q["section"] == "Demo"]
+    reloaded = load_project(pid)
+    asked_in_demo = [q for q in reloaded["questions"] if q["section"] == "Demo"]
     assert len(asked_in_demo) == 2
     returned_sharks = [r for r in results if r.get("shark") is not None]
     assert len(returned_sharks) == 2
 
 
 # ---------------------------------------------------------------------------
-# Bug 3: Per-section draft saving and clearing after submit (backend)
+# Bug 3: Per-section draft saving and clearing after submit (SQLite)
 # ---------------------------------------------------------------------------
 
-def test_section_drafts_saved_separately_and_cleared_on_submit(monkeypatch):
-    app.DB["t_draft"] = {
-        "files": {},
-        "features": [],
-        "questions": [],
-        "drafts": {},
-        "pitch_history": [],
-    }
-    app.save_draft("t_draft", app.DraftSaveRequest(section="Problem", text="Problem text"))
-    app.save_draft("t_draft", app.DraftSaveRequest(section="Demo", text="Demo text"))
-    assert app.DB["t_draft"]["drafts"]["Problem"] == "Problem text"
-    assert app.DB["t_draft"]["drafts"]["Demo"] == "Demo text"
+def test_section_drafts_saved_separately_and_cleared_on_submit(isolated_db, monkeypatch):
+    user = register_user("bob@example.com", "Bob Dev", "StrongPass123!")
+    proj = save_new_project(
+        owner_id=user["id"],
+        repo_url="https://github.com/org/demo",
+        live_url="http://127.0.0.1:8001",
+        description="Demo app",
+        commit_sha="abc123",
+        files={},
+        features=[],
+        secret_findings=[],
+    )
+    pid = proj["id"]
+
+    app.save_draft(pid, app.DraftSaveRequest(section="Problem", text="Problem text"), user)
+    app.save_draft(pid, app.DraftSaveRequest(section="Demo", text="Demo text"), user)
+    mid = load_project(pid)
+    assert mid["drafts"]["Problem"] == "Problem text"
+    assert mid["drafts"]["Demo"] == "Demo text"
 
     monkeypatch.setattr(
         app,
@@ -448,14 +451,14 @@ def test_section_drafts_saved_separately_and_cleared_on_submit(monkeypatch):
             "better_answer": "Share measured frequency.",
         },
     )
-    app.pitch("t_draft", app.Pitch(section="Problem", text="Problem text"))
-    # Problem draft cleared after submission, Demo draft remains untouched!
-    assert app.DB["t_draft"]["drafts"]["Problem"] == ""
-    assert app.DB["t_draft"]["drafts"]["Demo"] == "Demo text"
+    app.pitch(pid, app.Pitch(section="Problem", text="Problem text"), user)
+    after = load_project(pid)
+    assert after["drafts"]["Problem"] == ""
+    assert after["drafts"]["Demo"] == "Demo text"
 
 
 # ---------------------------------------------------------------------------
-# Bug 9: GET probing requires explicit approval (never triggers /logout or /delete automatically)
+# Bug 9: GET probing requires explicit approval (never triggers /logout or /delete)
 # ---------------------------------------------------------------------------
 
 def test_probing_requires_explicit_approval_and_skips_unapproved_side_effects(monkeypatch):
@@ -480,7 +483,6 @@ def test_probing_requires_explicit_approval_and_skips_unapproved_side_effects(mo
         )
     }
 
-    # 1. Feature detection makes ZERO live HTTP calls
     detected = app.features(sample_files, "http://127.0.0.1:8099")
     assert probed_urls == []
     assert all(f["approved"] is False for f in detected)
@@ -491,11 +493,9 @@ def test_probing_requires_explicit_approval_and_skips_unapproved_side_effects(mo
     assert by_path["/logout"][1]["risk_level"] == "side_effect"
     assert by_path["/delete-all"][1]["risk_level"] == "side_effect"
 
-    # 2. Recheck with NO approvals probes nothing
     probe_approved_features("http://127.0.0.1:8099", detected, approved_indices=[], allowed_hosts={"127.0.0.1"})
     assert probed_urls == []
 
-    # 3. Approve ONLY /health -> probes /health, NEVER touches /logout or /delete-all
     health_idx = by_path["/health"][0]
     probe_approved_features("http://127.0.0.1:8099", detected, approved_indices=[health_idx], allowed_hosts={"127.0.0.1"})
     assert probed_urls == ["http://127.0.0.1:8099/health"]
@@ -518,12 +518,10 @@ def test_token_budget_and_chunking_prevents_context_overflow():
     huge_pitch = ("हमारा सिस्टम बहुत तेज़ और सुरक्षित है। " * 300) + ("Our app handles enterprise workloads. " * 300)
     huge_asked = [f"Previous question number {i} about architecture and security?" for i in range(100)]
 
-    # Pitch chunks split cleanly within budget
     chunks = chunk_text(huge_pitch, max_tokens=600, overlap_tokens=60)
     assert len(chunks) > 3
     assert all(estimate_tokens(c) <= 650 for c in chunks)
 
-    # Full prompt stays strictly inside num_ctx - reserved_response
     num_ctx = 4096
     reserved = 1024
     user_json, stats = build_budgeted_payload(

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from fastapi import HTTPException
 
@@ -22,11 +24,24 @@ IGNORED_DIRS = {
     "node_modules", ".git", "dist", "build", ".venv", "venv",
     "__pycache__", ".next", ".nuxt", "target", "vendor", "coverage",
 }
-MAX_FILE_BYTES = int(os.getenv("MAX_REPO_FILE_BYTES", str(120_000)))
-MAX_TOTAL_FILES = int(os.getenv("MAX_REPO_FILES", "400"))
-MAX_TOTAL_BYTES = int(os.getenv("MAX_REPO_TOTAL_BYTES", str(10 * 1024 * 1024)))  # 10 MB text cap
 
 _GITHUB_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?/?")
+
+
+def _max_file_bytes() -> int:
+    return int(os.getenv("MAX_REPO_FILE_BYTES", str(120_000)))
+
+
+def _max_total_files() -> int:
+    return int(os.getenv("MAX_REPO_FILES", "400"))
+
+
+def _max_total_bytes() -> int:
+    return int(os.getenv("MAX_REPO_TOTAL_BYTES", str(10 * 1024 * 1024)))
+
+
+def _max_clone_bytes() -> int:
+    return int(float(os.getenv("MAX_REPO_CLONE_MB", "50")) * 1024 * 1024)
 
 
 @dataclass
@@ -35,6 +50,7 @@ class RepoSnapshot:
     commit_sha: str = ""
     secret_findings: list[dict] = field(default_factory=list)
     skipped_files: int = 0
+    total_bytes_scanned: int = 0
 
 
 def validate_repo_url(repo: str) -> str:
@@ -48,11 +64,34 @@ def validate_repo_url(repo: str) -> str:
     raise HTTPException(400, "Use a https://github.com/owner/name URL")
 
 
-def read_repo_snapshot(repo: str, *, github_token: str | None = None) -> RepoSnapshot:
-    """Shallow-clone a git repo without executing any hooks/symlinks, scan & redact secrets."""
+def _directory_size_bytes(root: Path) -> int:
+    total = 0
+    for p in root.rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def read_repo_snapshot(
+    repo: str,
+    *,
+    github_token: str | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> RepoSnapshot:
+    """Shallow-clone a git repo without executing any hooks/symlinks, enforce size limits, scan & redact secrets."""
     clone_source = validate_repo_url(repo)
+    max_file_bytes = _max_file_bytes()
+    max_total_files = _max_total_files()
+    max_total_bytes = _max_total_bytes()
+    max_clone_bytes = _max_clone_bytes()
 
     with tempfile.TemporaryDirectory(prefix="pitch_repo_") as tmp_dir:
+        if progress_cb:
+            progress_cb(15, "Cloning repository (shallow, hooks disabled)")
+
         cmd = [
             "git",
             "-c", "core.symlinks=false",
@@ -68,10 +107,7 @@ def read_repo_snapshot(repo: str, *, github_token: str | None = None) -> RepoSna
             "GIT_LFS_SKIP_SMUDGE": "1",
         }
         if github_token and clone_source.startswith("https://github.com/"):
-            # Pass auth header via git config without embedding token in URL/logs
-            import base64
-
-            basic = base64.b64encode(f"x-access-token:{github_token}".encode()).decode()
+            basic = base64.b64encode(f"x-access-token:{github_token}".encode("utf-8")).decode("ascii")
             cmd.extend(["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"])
 
         cmd.extend([clone_source, tmp_dir])
@@ -81,9 +117,21 @@ def read_repo_snapshot(repo: str, *, github_token: str | None = None) -> RepoSna
             raise HTTPException(408, "Cloning the repository timed out") from exc
 
         if proc.returncode != 0:
-            raise HTTPException(400, "Could not clone the repository. Check that the URL is valid and accessible.")
+            raise HTTPException(
+                400,
+                "Could not clone the repository. For private repositories, save a GitHub Personal Access Token in Account Settings.",
+            )
 
-        # Read HEAD commit SHA safely
+        root = Path(tmp_dir)
+        clone_bytes = _directory_size_bytes(root)
+        if clone_bytes > max_clone_bytes:
+            limit_mb = round(max_clone_bytes / (1024 * 1024), 2)
+            actual_mb = round(clone_bytes / (1024 * 1024), 2)
+            raise HTTPException(
+                413,
+                f"Repository exceeds maximum allowed size ({actual_mb} MB > {limit_mb} MB limit).",
+            )
+
         sha_proc = subprocess.run(
             ["git", "-C", tmp_dir, "rev-parse", "HEAD"],
             capture_output=True,
@@ -93,8 +141,12 @@ def read_repo_snapshot(repo: str, *, github_token: str | None = None) -> RepoSna
         )
         commit_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
 
-        root = Path(tmp_dir)
+        if progress_cb:
+            progress_cb(35, "Scanning repository for secrets")
         gitleaks_by_file = scan_directory_with_gitleaks(root)
+
+        if progress_cb:
+            progress_cb(50, "Reading and redacting source files")
 
         files: dict[str, str] = {}
         all_findings: list[dict] = []
@@ -113,7 +165,7 @@ def read_repo_snapshot(repo: str, *, github_token: str | None = None) -> RepoSna
                 size = p.stat().st_size
             except OSError:
                 continue
-            if size > MAX_FILE_BYTES or len(files) >= MAX_TOTAL_FILES or (total_bytes + size) > MAX_TOTAL_BYTES:
+            if size > max_file_bytes or len(files) >= max_total_files or (total_bytes + size) > max_total_bytes:
                 skipped += 1
                 continue
 
@@ -133,4 +185,5 @@ def read_repo_snapshot(repo: str, *, github_token: str | None = None) -> RepoSna
             commit_sha=commit_sha,
             secret_findings=all_findings,
             skipped_files=skipped,
+            total_bytes_scanned=total_bytes,
         )

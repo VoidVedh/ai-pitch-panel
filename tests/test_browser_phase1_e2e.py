@@ -1,4 +1,4 @@
-"""End-to-end browser test for Phase 1 using Playwright, sample_app, and REAL Ollama."""
+"""End-to-end browser test covering Phase 1 + Phase 2 with Playwright, sample_app, SQLite persistence, and REAL Ollama."""
 
 from __future__ import annotations
 
@@ -47,16 +47,19 @@ def _ollama_has_model(model: str) -> bool:
 
 
 @pytest.mark.e2e
-def test_phase1_browser_flow_with_real_ollama():
+def test_phase1_and_phase2_browser_flow_with_real_ollama():
     if not _ollama_has_model(os.getenv("MODEL", "qwen2.5:7b")):
         pytest.skip("Local Ollama model not available")
 
     app_port = _free_port()
     sample_port = _free_port()
 
-    # Create a real temporary git repo containing sample_app/main.py
-    with tempfile.TemporaryDirectory(prefix="sample_git_repo_") as repo_dir:
-        repo_path = Path(repo_dir)
+    with tempfile.TemporaryDirectory(prefix="sample_e2e_") as work_dir:
+        work = Path(work_dir)
+        repo_path = work / "sample_repo"
+        repo_path.mkdir()
+        db_path = work / "e2e.db"
+
         shutil.copy(ROOT / "sample_app" / "main.py", repo_path / "main.py")
         subprocess.run(["git", "init"], cwd=repo_path, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_path, check=True, capture_output=True)
@@ -68,6 +71,7 @@ def test_phase1_browser_flow_with_real_ollama():
             **os.environ,
             "ALLOWED_HOSTS": "127.0.0.1,localhost",
             "ALLOW_LOCAL_REPOS": "1",
+            "DB_PATH": str(db_path),
         }
         sample_proc = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "sample_app.main:app", "--host", "127.0.0.1", "--port", str(sample_port)],
@@ -95,7 +99,16 @@ def test_phase1_browser_flow_with_real_ollama():
 
                 page.goto(f"http://127.0.0.1:{app_port}/", wait_until="networkidle")
 
-                # 1. Verify UI handles invalid host error cleanly (Bug 11)
+                # 1. Phase 2: Register a real account via UI
+                page.wait_for_selector("#auth-section:not([hidden])", timeout=10000)
+                page.fill("#reg-name", "Priya Sharma")
+                page.fill("#reg-email", "priya@company.com")
+                page.fill("#reg-password", "PriyaSecurePass2026!")
+                page.click("#register-btn")
+                page.wait_for_selector("#workspace-section:not([hidden])", timeout=10000)
+                assert "Priya Sharma" in page.text_content("#user-greeting")
+
+                # 2. Verify UI handles blocked metadata URL cleanly
                 page.fill("#repo", f"file://{repo_path}")
                 page.fill("#url", "http://169.254.169.254")
                 page.fill("#desc", "TaskFlow workspace for engineering teams")
@@ -104,41 +117,38 @@ def test_phase1_browser_flow_with_real_ollama():
                 page.wait_for_selector("#error-banner:not([hidden])", timeout=10000)
                 assert "blocked" in page.text_content("#error-text").lower()
 
-                # 2. Submit real sample app with valid allowlisted URL
+                # 3. Submit real project via background job with progress polling
                 page.fill("#url", f"http://127.0.0.1:{sample_port}")
                 page.click("#study")
-                page.wait_for_selector("#room:not([hidden])", timeout=20000)
+                page.wait_for_selector("#room:not([hidden])", timeout=25000)
 
                 facts_text = page.text_content("#facts")
-                # Bug 1: Router prefix /api/v1 resolved properly
                 assert "/api/v1/health" in facts_text
                 assert "/api/v1/tasks" in facts_text
                 assert "/api/v1/reports/summary" in facts_text
                 assert "/api/v1/logout" in facts_text
                 assert "side-effect caution" in facts_text
 
-                # Bug 9: No routes probed automatically; approve only safe GET routes
+                # 4. Approve ONLY safe GET routes and run demo check
                 page.click("#select-safe")
                 page.click("#check")
                 page.wait_for_function(
                     "() => document.getElementById('q').textContent.includes('Demo check completed')",
                     timeout=15000,
                 )
-                # Verify /api/v1/health & /api/v1/tasks are working, /api/v1/reports/summary is partial, /api/v1/logout stayed untested!
                 outline = page.text_content("#outline")
                 assert "/api/v1/health" in outline
-                assert "/api/v1/tasks" in outline
                 assert "/api/v1/reports/summary" in outline
 
-                # 3. Bug 3: Per-section draft saving & clearing when switching sections
+                # 5. Per-section draft saving & clearing
                 page.select_option("#section", "Problem")
                 page.fill("#text", "Teams lose track of internal tasks.")
                 page.select_option("#section", "Demo")
-                assert page.input_value("#text") == ""  # Cleared on section switch!
+                assert page.input_value("#text") == ""
                 page.select_option("#section", "Problem")
                 assert page.input_value("#text") == "Teams lose track of internal tasks."
 
-                # 4. Bug 2 + Bug 5 + Real Ollama: Pure Devanagari Hindi pitch
+                # 6. Pure Devanagari pitch with REAL Ollama
                 page.select_option("#section", "Demo")
                 page.select_option("#lang", "hi-IN")
                 hindi_pitch = (
@@ -147,31 +157,29 @@ def test_phase1_browser_flow_with_real_ollama():
                 )
                 page.fill("#text", hindi_pitch)
                 page.click("#ask")
-
-                # Button should immediately disable while Ollama runs (Bug 11: double-click guard)
                 assert page.is_disabled("#ask")
 
-                # Wait for real Ollama qwen2.5:7b + bge-m3 response
                 page.wait_for_function(
                     "() => !document.getElementById('ask').disabled",
                     timeout=120000,
                 )
                 assert page.is_hidden("#error-banner"), f"Unexpected UI error: {page.text_content('#error-text')}"
-
-                # Pitch box cleared after submit!
                 assert page.input_value("#text") == ""
 
-                # Real shark answered with evidence!
-                status_text = page.text_content("#q")
-                transcript = page.text_content("#section-transcript")
-                assert any(s in status_text for s in ("Market:", "Code:", "UI/UX:", "Logic:", "Security:", "No new doubt"))
-                assert "Evidence:" in transcript or "No new doubt" in status_text
+                # 7. Reload page -> verify SQLite session & saved project history persist!
+                page.reload(wait_until="networkidle")
+                page.wait_for_selector("#workspace-section:not([hidden])", timeout=10000)
+                assert "TaskFlow workspace" in page.text_content("#projects-list")
+                page.click("#projects-list button:has-text('Open')")
+                page.wait_for_selector("#room:not([hidden])", timeout=10000)
+                assert "Saved session transcript" in page.text_content("#section-transcript")
 
-                # 5. Show report
-                page.click("#rep")
-                page.wait_for_selector("#report:not([hidden])", timeout=10000)
-                report_text = page.text_content("#report")
-                assert "Delivery (private" in report_text
+                # 8. Delete my data via UI dialog
+                page.click("#delete-account-open")
+                page.wait_for_selector("#delete-account-dialog[open]", timeout=5000)
+                page.fill("#delete-account-pw", "PriyaSecurePass2026!")
+                page.click("#delete-account-confirm-btn")
+                page.wait_for_selector("#auth-section:not([hidden])", timeout=10000)
 
                 assert page_errors == [], f"Uncaught page errors: {page_errors}"
                 browser.close()

@@ -25,7 +25,7 @@
       font: 16px/1.55 system-ui, -apple-system, sans-serif;
       background: var(--bg);
       color: var(--text);
-      max-width: 64rem;
+      max-width: 66rem;
       margin: 0 auto;
       padding: 1.25rem;
     }
@@ -42,14 +42,16 @@
       z-index: 100;
     }
     .skip-link:focus { inset-block-start: 1rem; }
-    h1, h2, h3 { font-family: Georgia, serif; margin-block: .6rem; }
+    header { display: flex; flex-direction: column; gap: .5rem; }
+    .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; }
+    h1, h2, h3 { font-family: Georgia, serif; margin-block: .5rem; }
     #panel {
       display: grid;
       grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: .5rem;
       text-align: center;
       font-size: .85rem;
-      margin-block: 1rem;
+      margin-block: .5rem 1rem;
     }
     .shark {
       padding: .75rem .25rem;
@@ -67,15 +69,12 @@
       padding: 1rem 1.25rem;
       margin-block: 1rem;
     }
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: .25rem;
-      margin-block-end: .9rem;
-    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1rem; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
+    .field { display: flex; flex-direction: column; gap: .25rem; margin-block-end: .9rem; }
     label { font-weight: 600; font-size: .95rem; }
     .hint { color: var(--muted); font-size: .85rem; }
-    input[type="text"], input[type="url"], textarea, select {
+    input[type="text"], input[type="url"], input[type="email"], input[type="password"], textarea, select {
       font: inherit;
       font-size: max(1rem, 1em);
       padding: .6rem .75rem;
@@ -86,6 +85,8 @@
       width: 100%;
       min-height: 44px;
     }
+    .pw-row { display: flex; gap: .4rem; }
+    .pw-row input { flex: 1; }
     textarea { resize: vertical; }
     input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
       outline: 3px solid var(--accent);
@@ -102,17 +103,10 @@
       color: var(--accent-text);
       cursor: pointer;
     }
-    button.secondary {
-      background: var(--surface-alt);
-      color: var(--text);
-      border-color: var(--border);
-    }
-    button:disabled {
-      opacity: .55;
-      cursor: not-allowed;
-    }
+    button.secondary { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
+    button.danger-btn { background: var(--danger-bg); color: #ffd7d7; border-color: var(--danger); }
+    button:disabled { opacity: .55; cursor: not-allowed; }
     .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
     .error-banner {
       background: var(--danger-bg);
       border: 1px solid var(--danger);
@@ -135,6 +129,18 @@
       margin-block: .75rem;
     }
     progress { width: 100%; height: 8px; margin-block: .5rem; accent-color: var(--accent); }
+    .project-item {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: .75rem;
+      padding: .65rem .75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-block: .4rem;
+    }
     .fact-row {
       display: grid;
       grid-template-columns: auto auto 1fr;
@@ -186,7 +192,13 @@
   <a href="#main-content" class="skip-link">Skip to main content</a>
 
   <header>
-    <h1>AI Pitch Panel</h1>
+    <div class="topbar">
+      <h1>AI Pitch Panel</h1>
+      <div id="user-bar" class="row" hidden>
+        <span id="user-greeting" class="hint"></span>
+        <button type="button" id="logout-btn" class="secondary">Sign out</button>
+      </div>
+    </div>
     <div id="panel" aria-label="Five AI Sharks"></div>
   </header>
 
@@ -197,114 +209,187 @@
     </div>
 
     <div id="status-bar" role="status" aria-live="polite">
-      <span id="q">Submit a project to meet your panel.</span>
-      <progress id="loading-bar" hidden aria-label="Working"></progress>
+      <span id="q">Loading…</span>
+      <progress id="loading-bar" hidden aria-label="Progress"></progress>
     </div>
 
-    <section class="card" aria-labelledby="submit-heading">
-      <h2 id="submit-heading">1. Submit project</h2>
-      <form id="project-form" aria-labelledby="submit-heading">
-        <div class="field">
-          <label for="repo">GitHub repository URL</label>
-          <span id="repo-hint" class="hint">Format: https://github.com/owner/repo</span>
-          <input type="url" id="repo" name="repo" aria-describedby="repo-hint" placeholder="https://github.com/owner/repo" autocorrect="off" autocapitalize="none" spellcheck="false" required>
-        </div>
-        <div class="field">
-          <label for="url">Live app URL</label>
-          <span id="url-hint" class="hint">Must be on an allowlisted host. Routes are NOT probed until you approve them.</span>
-          <input type="url" id="url" name="url" aria-describedby="url-hint" placeholder="http://127.0.0.1:8001" autocorrect="off" autocapitalize="none" spellcheck="false" required>
-        </div>
-        <div class="field">
-          <label for="desc">What does it do, and for whom?</label>
-          <input type="text" id="desc" name="desc" placeholder="Describe the product and target users" required>
-        </div>
-        <div class="field">
-          <label class="checkbox-inline" for="ok">
-            <input type="checkbox" id="ok" name="ok" required>
-            <span>I am allowed to test this app</span>
-          </label>
-        </div>
-        <button type="submit" id="study">Study my project</button>
-      </form>
-    </section>
-
-    <section id="room" hidden>
+    <!-- Sign in / Register -->
+    <section id="auth-section" class="grid-2" hidden>
       <div class="card">
-        <h2>2. Fact sheet &amp; route approval</h2>
-        <p class="hint">
-          No live endpoints are probed automatically. Select only read-only GET routes you approve for testing, then click <strong>Run demo check</strong>.
-        </p>
-        <p id="secret-summary" class="hint"></p>
-        <div class="row" style="margin-block: .6rem;">
-          <button type="button" id="select-safe" class="secondary">Select safe GET routes</button>
-          <button type="button" id="clear-selection" class="secondary">Clear selection</button>
-          <button type="button" id="check">Run demo check</button>
-        </div>
-        <div id="facts"></div>
-      </div>
-
-      <div class="card">
-        <h2>3. Pitch outline</h2>
-        <pre id="outline"></pre>
-      </div>
-
-      <div class="card">
-        <h2>4. Pitch room</h2>
-        <video id="cam" autoplay muted playsinline hidden aria-label="Local camera preview"></video>
-        <form id="pitch-form">
-          <div class="grid-3">
-            <div class="field">
-              <label for="visitor">Visitor type</label>
-              <select id="visitor" name="visitor">
-                <option value="client">Client</option>
-                <option value="investor">Investor</option>
-                <option value="technical lead">Technical lead</option>
-                <option value="auditor">Auditor</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="section">Pitch section</label>
-              <select id="section" name="section">
-                <option value="Problem">Problem</option>
-                <option value="Demo">Demo</option>
-                <option value="Proof">Proof</option>
-                <option value="Limits">Limits</option>
-                <option value="Next step">Next step</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="lang">Language</label>
-              <select id="lang" name="lang">
-                <option value="en-IN">English</option>
-                <option value="hi-IN">हिन्दी (Hindi)</option>
-                <option value="mr-IN">मराठी (Marathi)</option>
-              </select>
-            </div>
-          </div>
-
+        <h2 id="login-heading">Sign in</h2>
+        <form id="login-form" aria-labelledby="login-heading">
           <div class="field">
-            <label for="text">Your pitch for <span id="active-section-label">Problem</span></label>
-            <span id="pitch-hint" class="hint">Drafts are saved automatically per section and cleared when switching or after submitting.</span>
-            <textarea id="text" name="text" rows="5" aria-describedby="pitch-hint" placeholder="Type your pitch for this section, or use the mic"></textarea>
-            <div id="interim-text" class="hint" aria-live="off"></div>
+            <label for="login-email">Work email</label>
+            <input type="email" id="login-email" name="email" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required>
           </div>
-
-          <p class="hint">
-            Notice: browser mic speech recognition may send audio to the browser vendor's servers. Type if the project is confidential (local server STT comes in Phase 5).
-          </p>
-
-          <div class="row">
-            <button type="button" id="cambtn" class="secondary">Turn on camera</button>
-            <button type="button" id="mic" class="secondary" aria-pressed="false">Start mic</button>
-            <button type="submit" id="ask">Ask the sharks</button>
-            <button type="button" id="rep" class="secondary">Show report</button>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <div class="pw-row">
+              <input type="password" id="login-password" name="password" autocomplete="current-password" required>
+              <button type="button" id="toggle-login-pw" class="secondary" aria-pressed="false" aria-label="Show login password">Show</button>
+            </div>
           </div>
+          <button type="submit" id="login-btn">Sign in</button>
         </form>
+      </div>
 
-        <div id="section-transcript" style="margin-top: 1rem;"></div>
-        <pre id="report" hidden></pre>
+      <div class="card">
+        <h2 id="reg-heading">Create account</h2>
+        <form id="register-form" aria-labelledby="reg-heading">
+          <div class="field">
+            <label for="reg-name">Full name</label>
+            <input type="text" id="reg-name" name="display_name" autocomplete="name" minlength="2" maxlength="80" required>
+          </div>
+          <div class="field">
+            <label for="reg-email">Work email</label>
+            <input type="email" id="reg-email" name="email" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+          </div>
+          <div class="field">
+            <label for="reg-password">Password</label>
+            <span id="reg-pw-hint" class="hint">At least 10 characters. Stored hashed with Argon2id.</span>
+            <div class="pw-row">
+              <input type="password" id="reg-password" name="password" autocomplete="new-password" minlength="10" aria-describedby="reg-pw-hint" required>
+              <button type="button" id="toggle-reg-pw" class="secondary" aria-pressed="false" aria-label="Show registration password">Show</button>
+            </div>
+          </div>
+          <button type="submit" id="register-btn">Create account</button>
+        </form>
       </div>
     </section>
+
+    <!-- Authenticated Workspace -->
+    <div id="workspace-section" hidden>
+      <section class="card" aria-labelledby="saved-heading">
+        <h2 id="saved-heading">Your private projects</h2>
+        <div id="projects-list"></div>
+      </section>
+
+      <section class="card" aria-labelledby="submit-heading">
+        <h2 id="submit-heading">1. Submit a project</h2>
+        <form id="project-form" aria-labelledby="submit-heading">
+          <div class="field">
+            <label for="repo">GitHub repository URL</label>
+            <span id="repo-hint" class="hint">Format: https://github.com/owner/repo (private repos use your saved encrypted token)</span>
+            <input type="url" id="repo" name="repo" aria-describedby="repo-hint" placeholder="https://github.com/owner/repo" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+          </div>
+          <div class="field">
+            <label for="url">Live app URL</label>
+            <span id="url-hint" class="hint">Must be on an allowlisted host. Routes are NOT probed until you approve them.</span>
+            <input type="url" id="url" name="url" aria-describedby="url-hint" placeholder="http://127.0.0.1:8001" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+          </div>
+          <div class="field">
+            <label for="desc">What does it do, and for whom?</label>
+            <input type="text" id="desc" name="desc" placeholder="Describe the product and target users" required>
+          </div>
+          <div class="field">
+            <label class="checkbox-inline" for="ok">
+              <input type="checkbox" id="ok" name="ok" required>
+              <span>I am allowed to test this app</span>
+            </label>
+          </div>
+          <button type="submit" id="study">Study my project</button>
+        </form>
+      </section>
+
+      <section id="room" hidden>
+        <div class="card">
+          <h2>2. Fact sheet &amp; route approval</h2>
+          <p class="hint">
+            No live endpoints are probed automatically. Select only read-only GET routes you approve for testing, then click <strong>Run demo check</strong>.
+          </p>
+          <p id="secret-summary" class="hint"></p>
+          <div class="row" style="margin-block: .6rem;">
+            <button type="button" id="select-safe" class="secondary">Select safe GET routes</button>
+            <button type="button" id="clear-selection" class="secondary">Clear selection</button>
+            <button type="button" id="check">Run demo check</button>
+          </div>
+          <div id="facts"></div>
+        </div>
+
+        <div class="card">
+          <h2>3. Pitch outline</h2>
+          <pre id="outline"></pre>
+        </div>
+
+        <div class="card">
+          <h2>4. Pitch room</h2>
+          <video id="cam" autoplay muted playsinline hidden aria-label="Local camera preview"></video>
+          <form id="pitch-form">
+            <div class="grid-3">
+              <div class="field">
+                <label for="visitor">Visitor type</label>
+                <select id="visitor" name="visitor">
+                  <option value="client">Client</option>
+                  <option value="investor">Investor</option>
+                  <option value="technical lead">Technical lead</option>
+                  <option value="auditor">Auditor</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="section">Pitch section</label>
+                <select id="section" name="section">
+                  <option value="Problem">Problem</option>
+                  <option value="Demo">Demo</option>
+                  <option value="Proof">Proof</option>
+                  <option value="Limits">Limits</option>
+                  <option value="Next step">Next step</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="lang">Language</label>
+                <select id="lang" name="lang">
+                  <option value="en-IN">English</option>
+                  <option value="hi-IN">हिन्दी (Hindi)</option>
+                  <option value="mr-IN">मराठी (Marathi)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="text">Your pitch for <span id="active-section-label">Problem</span></label>
+              <span id="pitch-hint" class="hint">Drafts are saved automatically per section and cleared when switching or after submitting.</span>
+              <textarea id="text" name="text" rows="5" aria-describedby="pitch-hint" placeholder="Type your pitch for this section, or use the mic"></textarea>
+              <div id="interim-text" class="hint" aria-live="off"></div>
+            </div>
+
+            <p class="hint">
+              Notice: browser mic speech recognition may send audio to the browser vendor's servers. Type if the project is confidential (local server STT comes in Phase 5).
+            </p>
+
+            <div class="row">
+              <button type="button" id="cambtn" class="secondary">Turn on camera</button>
+              <button type="button" id="mic" class="secondary" aria-pressed="false">Start mic</button>
+              <button type="submit" id="ask">Ask the sharks</button>
+              <button type="button" id="rep" class="secondary">Show report</button>
+            </div>
+          </form>
+
+          <div id="section-transcript" style="margin-top: 1rem;"></div>
+          <pre id="report" hidden></pre>
+        </div>
+      </section>
+
+      <!-- Account Settings & Privacy -->
+      <section class="card" aria-labelledby="account-heading">
+        <h2 id="account-heading">Account, private repos &amp; privacy</h2>
+        <p id="pat-status" class="hint"></p>
+        <form id="pat-form" class="row" style="margin-block: .6rem;">
+          <label for="pat-input" class="hint">GitHub PAT (read-only repo scope):</label>
+          <input type="password" id="pat-input" name="token" placeholder="github_pat_..." autocomplete="off" style="max-width: 24rem;">
+          <button type="submit" id="save-pat-btn" class="secondary">Save encrypted token</button>
+          <button type="button" id="delete-pat-btn" class="secondary" hidden>Remove token</button>
+        </form>
+        <div style="margin-top: 1rem;">
+          <button type="button" id="delete-account-open" class="danger-btn">Delete my data</button>
+        </div>
+      </section>
+
+      <!-- Admin Role Management -->
+      <section id="admin-panel" class="card" aria-labelledby="admin-heading" hidden>
+        <h2 id="admin-heading">Admin: user roles</h2>
+        <div id="admin-users-list"></div>
+      </section>
+    </div>
   </main>
 
   <dialog id="camera-consent-dialog" aria-labelledby="cam-dialog-title">
@@ -316,495 +401,21 @@
     </form>
   </dialog>
 
-  <script type="module">
-    import { AudioPauseTracker, ResilientSpeechController, SectionDraftStore } from '/static/js/audio_metrics.js';
+  <dialog id="delete-account-dialog" aria-labelledby="del-dialog-title">
+    <h1 id="del-dialog-title" style="font-size:1.25rem;">Delete all of your data?</h1>
+    <p>This permanently deletes your account, encrypted GitHub token, all saved projects, transcripts, and reports.</p>
+    <form id="delete-account-confirm-form">
+      <div class="field">
+        <label for="delete-account-pw">Confirm with your password</label>
+        <input type="password" id="delete-account-pw" autocomplete="current-password" required>
+      </div>
+      <div class="row" style="justify-content: flex-end; margin-top: 1rem;">
+        <button type="button" id="delete-account-cancel" class="secondary" autofocus>Cancel</button>
+        <button type="submit" id="delete-account-confirm-btn" class="danger-btn">Permanently delete</button>
+      </div>
+    </form>
+  </dialog>
 
-    const $ = (id) => document.getElementById(id);
-    const SHARK_NAMES = ['Market', 'Code', 'UI/UX', 'Logic', 'Security'];
-
-    let projectId = null;
-    let currentProject = null;
-    let currentSection = $('section').value;
-    let spokenWords = 0;
-    let micActive = false;
-    let audioContext = null;
-    let audioStream = null;
-    let audioPollTimer = null;
-    let speechCtrl = null;
-    const pauseTracker = new AudioPauseTracker({ silenceThreshold: 0.015, longPauseMs: 3000 });
-    const draftStore = new SectionDraftStore(window.localStorage);
-
-    // Render 5 sharks
-    SHARK_NAMES.forEach((name) => {
-      const card = document.createElement('div');
-      card.className = 'shark';
-      card.id = `shark-${name}`;
-      const icon = document.createElement('span');
-      icon.className = 'avatar';
-      icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = '🦈';
-      const label = document.createElement('span');
-      label.textContent = name;
-      card.append(icon, label);
-      $('panel').append(card);
-    });
-
-    function showError(msg) {
-      $('error-text').textContent = msg;
-      $('error-banner').hidden = false;
-    }
-
-    function clearError() {
-      $('error-banner').hidden = true;
-      $('error-text').textContent = '';
-    }
-
-    $('dismiss-error').addEventListener('click', clearError);
-
-    function setStatus(msg, busy = false) {
-      $('q').textContent = msg;
-      $('loading-bar').hidden = !busy;
-    }
-
-    async function withLoading(button, busyLabel, fn) {
-      if (button.disabled) return;
-      const original = button.textContent;
-      clearError();
-      button.disabled = true;
-      button.setAttribute('aria-busy', 'true');
-      button.textContent = busyLabel;
-      $('loading-bar').hidden = false;
-      try {
-        return await fn();
-      } catch (err) {
-        const message = (err && err.detail) || (err && err.message) || 'Something went wrong. Please try again.';
-        showError(typeof message === 'string' ? message : JSON.stringify(message));
-        setStatus('Action failed. See error message above.', false);
-      } finally {
-        button.disabled = false;
-        button.removeAttribute('aria-busy');
-        button.textContent = original;
-        $('loading-bar').hidden = true;
-      }
-    }
-
-    async function api(path, body = undefined) {
-      const opts = body !== undefined
-        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-        : { method: 'GET' };
-      const res = await fetch(path, opts);
-      let data = null;
-      try {
-        data = await res.json();
-      } catch (_) {
-        data = { detail: `Server returned HTTP ${res.status}` };
-      }
-      if (!res.ok) {
-        const detail = typeof data?.detail === 'string'
-          ? data.detail
-          : Array.isArray(data?.detail)
-            ? data.detail.map((d) => d.msg || String(d)).join('; ')
-            : `Request failed (HTTP ${res.status})`;
-        throw new Error(detail);
-      }
-      return data;
-    }
-
-    function renderTranscript(project) {
-      const container = $('section-transcript');
-      container.replaceChildren();
-      const history = project?.pitch_history || [];
-      const questions = project?.questions || [];
-      if (!history.length && !questions.length) return;
-
-      const heading = document.createElement('h3');
-      heading.textContent = 'Session transcript';
-      container.append(heading);
-
-      history.forEach((turn) => {
-        const div = document.createElement('div');
-        div.className = 'transcript-item';
-        const meta = document.createElement('strong');
-        meta.textContent = `You (${turn.section} · ${turn.visitor}): `;
-        const body = document.createElement('span');
-        body.textContent = turn.text;
-        div.append(meta, body);
-        container.append(div);
-      });
-
-      questions.forEach((q) => {
-        const div = document.createElement('div');
-        div.className = 'transcript-item';
-        const meta = document.createElement('strong');
-        meta.textContent = `${q.shark} Shark (${q.section}): `;
-        const body = document.createElement('span');
-        body.textContent = q.question;
-        const ev = document.createElement('div');
-        ev.className = 'hint';
-        ev.textContent = `Evidence: ${q.evidence}`;
-        div.append(meta, body, ev);
-        container.append(div);
-      });
-    }
-
-    function renderProject(p) {
-      currentProject = p;
-      projectId = p.id;
-      $('room').hidden = false;
-      $('outline').textContent = (p.outline || []).join('\n');
-
-      const secCount = p.secret_findings_count || 0;
-      $('secret-summary').textContent = secCount > 0
-        ? `Secret scanner redacted ${secCount} potential secret(s) before storing or sending code to the AI.`
-        : 'Secret scanner found no exposed secrets in scanned source files.';
-
-      const factsEl = $('facts');
-      factsEl.replaceChildren();
-      if (!p.features || !p.features.length) {
-        factsEl.textContent = 'No routes detected. The sharks will still search the repository code.';
-      } else {
-        p.features.forEach((f, idx) => {
-          const row = document.createElement('div');
-          row.className = 'fact-row';
-
-          // Approval checkbox
-          const chkWrap = document.createElement('label');
-          chkWrap.className = 'checkbox-inline';
-          const chk = document.createElement('input');
-          chk.type = 'checkbox';
-          chk.className = 'route-approve';
-          chk.dataset.index = String(idx);
-          chk.dataset.risk = f.risk_level || 'safe';
-          chk.checked = Boolean(f.approved);
-          const testable = f.prefix_resolved !== false && (f.method === 'get' || f.method === 'route' || f.method === 'head') && f.risk_level !== 'untestable';
-          chk.disabled = !testable;
-          chk.setAttribute('aria-label', `Approve probing ${f.name}`);
-          chkWrap.append(chk);
-
-          // Status selector (employee override)
-          const sel = document.createElement('select');
-          sel.setAttribute('aria-label', `Status for ${f.name}`);
-          ['working', 'partial', 'untested', 'planned', 'not found'].forEach((v) => sel.add(new Option(v, v)));
-          sel.value = f.status || 'untested';
-          sel.addEventListener('change', async () => {
-            sel.disabled = true;
-            try {
-              const updated = await api(`/api/projects/${projectId}/feature`, { index: idx, status: sel.value });
-              renderProject(updated);
-            } catch (err) {
-              showError(err.message);
-            } finally {
-              sel.disabled = false;
-            }
-          });
-
-          // Details
-          const info = document.createElement('div');
-          const nameSpan = document.createElement('strong');
-          nameSpan.textContent = f.name;
-          const evSpan = document.createElement('span');
-          evSpan.className = 'hint';
-          evSpan.textContent = ` (${f.evidence})`;
-          info.append(nameSpan, evSpan);
-
-          if (f.risk_level === 'safe') {
-            const b = document.createElement('span');
-            b.className = 'badge badge-safe';
-            b.textContent = 'safe GET';
-            info.append(b);
-          } else if (f.risk_level === 'side_effect') {
-            const b = document.createElement('span');
-            b.className = 'badge badge-warn';
-            b.textContent = 'side-effect caution';
-            info.append(b);
-          } else if (f.risk_level === 'untestable') {
-            const b = document.createElement('span');
-            b.className = 'badge badge-muted';
-            b.textContent = 'untestable';
-            info.append(b);
-          }
-
-          if (f.measured_status && f.measured_status !== f.status) {
-            const m = document.createElement('span');
-            m.className = 'badge badge-muted';
-            m.textContent = `measured: ${f.measured_status}`;
-            info.append(m);
-          }
-          if (f.risk_warning) {
-            const warn = document.createElement('div');
-            warn.className = 'hint';
-            warn.textContent = f.risk_warning;
-            info.append(warn);
-          }
-
-          row.append(chkWrap, sel, info);
-          factsEl.append(row);
-        });
-      }
-
-      renderTranscript(p);
-      // Load saved draft for active section
-      $('text').value = draftStore.load(projectId, currentSection);
-      $('active-section-label').textContent = currentSection;
-    }
-
-    // Bug 3: Save & restore/clear pitch box cleanly per section
-    $('text').addEventListener('input', () => {
-      if (projectId) {
-        draftStore.save(projectId, currentSection, $('text').value);
-      }
-    });
-
-    $('section').addEventListener('change', async () => {
-      const outgoing = currentSection;
-      const outgoingText = $('text').value;
-      if (projectId) {
-        draftStore.save(projectId, outgoing, outgoingText);
-        // Best-effort sync outgoing draft to server
-        api(`/api/projects/${projectId}/draft`, { section: outgoing, text: outgoingText }).catch(() => {});
-      }
-      currentSection = $('section').value;
-      $('active-section-label').textContent = currentSection;
-      $('text').value = projectId ? draftStore.load(projectId, currentSection) : '';
-      $('interim-text').textContent = '';
-    });
-
-    // Submit project form
-    $('project-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      await withLoading($('study'), 'Studying project…', async () => {
-        setStatus('Cloning repository (no code executed) and detecting routes…', true);
-        const p = await api('/api/projects', {
-          repo: $('repo').value.trim(),
-          url: $('url').value.trim(),
-          description: $('desc').value.trim(),
-          consent: $('ok').checked,
-        });
-        renderProject(p);
-        setStatus('Repository analyzed. Approve safe routes for demo check or start pitching!', false);
-      });
-    });
-
-    // Route selection helpers
-    $('select-safe').addEventListener('click', () => {
-      document.querySelectorAll('.route-approve').forEach((el) => {
-        if (!el.disabled && el.dataset.risk === 'safe') {
-          el.checked = true;
-        }
-      });
-    });
-
-    $('clear-selection').addEventListener('click', () => {
-      document.querySelectorAll('.route-approve').forEach((el) => {
-        el.checked = false;
-      });
-    });
-
-    // Run demo check (ONLY approved routes!)
-    $('check').addEventListener('click', async () => {
-      if (!projectId) return;
-      const approvedIndices = Array.from(document.querySelectorAll('.route-approve'))
-        .filter((el) => el.checked && !el.disabled)
-        .map((el) => Number(el.dataset.index));
-
-      if (!approvedIndices.length) {
-        showError('Select at least one route checkbox to approve before running demo check.');
-        return;
-      }
-
-      await withLoading($('check'), 'Checking approved routes…', async () => {
-        setStatus(`Probing ${approvedIndices.length} approved route(s)…`, true);
-        const updated = await api(`/api/projects/${projectId}/recheck`, { approved_indices: approvedIndices });
-        renderProject(updated);
-        setStatus('Demo check completed on approved routes.', false);
-      });
-    });
-
-    // Ask the sharks (with double-click lock & per-section clear after submit)
-    $('pitch-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!projectId) return;
-      const pitchText = $('text').value.trim();
-      if (!pitchText) {
-        showError('Enter or speak your pitch for this section first.');
-        $('text').focus();
-        return;
-      }
-
-      await withLoading($('ask'), 'Sharks are thinking…', async () => {
-        SHARK_NAMES.forEach((n) => $(`shark-${n}`)?.classList.remove('on'));
-        setStatus('The sharks are reviewing your claims against code and app evidence…', true);
-
-        const ans = await api(`/api/projects/${projectId}/pitch`, {
-          section: currentSection,
-          text: pitchText,
-          visitor: $('visitor').value,
-        });
-
-        // Clear section draft after successful submission so old text isn't resubmitted
-        draftStore.clear(projectId, currentSection);
-        $('text').value = '';
-        $('interim-text').textContent = '';
-
-        // Refresh full project state for transcript
-        const refreshed = await api(`/api/projects/${projectId}/report`);
-        renderProject(refreshed);
-
-        if (!ans.shark) {
-          setStatus(ans.reason || 'No new doubt. Carry on to the next section.', false);
-          return;
-        }
-        $(`shark-${ans.shark}`)?.classList.add('on');
-        setStatus(`${ans.shark}: ${ans.question}`, false);
-        if ('speechSynthesis' in window) {
-          const utt = new SpeechSynthesisUtterance(ans.question);
-          utt.lang = $('lang').value;
-          window.speechSynthesis.speak(utt);
-        }
-      });
-    });
-
-    // Camera consent via native <dialog>
-    const camDialog = $('camera-consent-dialog');
-    $('cambtn').addEventListener('click', () => {
-      if ($('cam').srcObject) {
-        $('cam').srcObject.getTracks().forEach((t) => t.stop());
-        $('cam').srcObject = null;
-        $('cam').hidden = true;
-        $('cambtn').textContent = 'Turn on camera';
-        return;
-      }
-      camDialog.showModal();
-    });
-
-    camDialog.addEventListener('close', async () => {
-      const choice = camDialog.returnValue;
-      camDialog.returnValue = '';
-      if (choice !== 'confirm') return;
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        $('cam').srcObject = stream;
-        $('cam').hidden = false;
-        $('cambtn').textContent = 'Turn off camera';
-      } catch (err) {
-        showError(`Could not access camera: ${err.message || err}`);
-      }
-    });
-
-    // Audio-level silence measurement + resilient SpeechRecognition auto-restart (Bug 4)
-    async function startAudioMonitor() {
-      if (!navigator.mediaDevices?.getUserMedia) return;
-      audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      audioContext = new AudioCtx();
-      const source = audioContext.createMediaStreamSource(audioStream);
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 1024;
-      source.connect(analyser);
-      const buf = new Float32Array(analyser.fftSize);
-      audioPollTimer = setInterval(() => {
-        analyser.getFloatTimeDomainData(buf);
-        const rms = AudioPauseTracker.computeRms(buf);
-        pauseTracker.pushRms(rms, performance.now());
-      }, 100);
-    }
-
-    function stopAudioMonitor() {
-      if (audioPollTimer) {
-        clearInterval(audioPollTimer);
-        audioPollTimer = null;
-      }
-      if (audioStream) {
-        audioStream.getTracks().forEach((t) => t.stop());
-        audioStream = null;
-      }
-      if (audioContext) {
-        audioContext.close().catch(() => {});
-        audioContext = null;
-      }
-    }
-
-    $('mic').addEventListener('click', async () => {
-      if (micActive) {
-        micActive = false;
-        speechCtrl?.stop();
-        stopAudioMonitor();
-        $('mic').textContent = 'Start mic';
-        $('mic').setAttribute('aria-pressed', 'false');
-        $('interim-text').textContent = '';
-        return;
-      }
-
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
-        showError('Speech recognition is not supported in this browser. Please type your pitch.');
-        return;
-      }
-
-      clearError();
-      try {
-        await startAudioMonitor();
-      } catch (err) {
-        showError(`Microphone permission error: ${err.message || err}. You can still type your pitch.`);
-        return;
-      }
-
-      micActive = true;
-      $('mic').textContent = 'Stop mic';
-      $('mic').setAttribute('aria-pressed', 'true');
-
-      speechCtrl = new ResilientSpeechController({
-        createRecognition: () => new SR(),
-        onTranscript: (chunk, isFinal) => {
-          if (isFinal) {
-            const clean = chunk.trim();
-            if (clean) {
-              $('text').value = ($('text').value + ' ' + clean).trim() + ' ';
-              spokenWords += clean.split(/\s+/).length;
-              if (projectId) draftStore.save(projectId, currentSection, $('text').value);
-            }
-            $('interim-text').textContent = '';
-          } else {
-            $('interim-text').textContent = `Listening: ${chunk}`;
-          }
-        },
-        onStatus: (msg) => setStatus(msg, false),
-        onError: (msg) => {
-          showError(msg);
-          micActive = false;
-          stopAudioMonitor();
-          $('mic').textContent = 'Start mic';
-          $('mic').setAttribute('aria-pressed', 'false');
-        },
-      });
-      speechCtrl.start($('lang').value);
-    });
-
-    // Report
-    $('rep').addEventListener('click', async () => {
-      if (!projectId) return;
-      await withLoading($('rep'), 'Loading report…', async () => {
-        const p = await api(`/api/projects/${projectId}/report`);
-        const allText = (p.pitch_history || []).map((t) => t.text).join(' ') + ' ' + $('text').value;
-        const fillers = (allText.match(/\b(um+|uh+|basically|actually|matlab|like)\b/gi) || []).length;
-        const audioStats = pauseTracker.getStats();
-        const wpm = audioStats.speakingSeconds > 1 ? Math.round((spokenWords / audioStats.speakingSeconds) * 60) : 'mic not used';
-
-        const qBlock = p.questions.length
-          ? p.questions.map((q) =>
-              `${q.shark} (${q.section}): ${q.question}\nClaim: ${q.claim}\nEvidence: ${q.evidence}\nBetter answer: ${q.better_answer}`
-            ).join('\n\n')
-          : 'No shark doubts raised yet.';
-
-        $('report').textContent =
-          `${qBlock}\n\n` +
-          `Delivery (private — visible only on your screen)\n` +
-          `Acoustic long pauses (>3s silence): ${audioStats.longPauses}\n` +
-          `Filler words detected: ${fillers}\n` +
-          `Speaking pace (WPM): ${wpm}`;
-        $('report').hidden = false;
-      });
-    });
-  </script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 </html>
