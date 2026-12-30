@@ -391,10 +391,17 @@ def home():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+def _mediapipe_dir() -> Path:
+    custom = os.getenv("MEDIAPIPE_DIR", "").strip()
+    if custom:
+        return Path(custom).resolve()
+    return (Path(__file__).parent / "data" / "mediapipe").resolve()
+
+
 @app.get("/vendor/mediapipe/{asset_path:path}")
 def serve_mediapipe_asset(asset_path: str):
     """Serve local MediaPipe FaceLandmarker JS/WASM/model assets without external CDN calls."""
-    mp_root = (Path(__file__).parent / "data" / "mediapipe").resolve()
+    mp_root = _mediapipe_dir()
     candidate = (mp_root / asset_path).resolve()
     if not str(candidate).startswith(str(mp_root)) or not candidate.is_file():
         raise HTTPException(404, "Local MediaPipe asset not found. Run scripts/fetch_assets.py.")
@@ -416,7 +423,7 @@ def api_health(deep: bool = Query(default=False)):
     except Exception:
         db_ok = False
 
-    mp_ready = (Path(__file__).parent / "data" / "mediapipe" / "face_landmarker.task").is_file()
+    mp_ready = (_mediapipe_dir() / "face_landmarker.task").is_file()
     voice_info = get_voice_status()
     payload: dict[str, Any] = {
         "status": "ok" if db_ok else "degraded",

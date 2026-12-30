@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
-DEST = ROOT / "data" / "mediapipe"
+DEST = Path(os.getenv("MEDIAPIPE_DIR", str(ROOT / "data" / "mediapipe")))
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 
 
@@ -40,7 +41,11 @@ def fetch_mediapipe(dest: Path = DEST) -> None:
     print("Local MediaPipe assets ready:")
     for p in sorted(dest.rglob("*")):
         if p.is_file():
-            print(f"  {p.relative_to(ROOT)} ({p.stat().st_size // 1024} KB)")
+            try:
+                label = p.relative_to(ROOT)
+            except ValueError:
+                label = p
+            print(f"  {label} ({p.stat().st_size // 1024} KB)")
 
 
 if __name__ == "__main__":

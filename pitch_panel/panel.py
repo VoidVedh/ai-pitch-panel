@@ -163,8 +163,10 @@ def match_claims_to_evidence(
     )
 
     claim_comparisons: list[dict[str, Any]] = []
+    generic = {"user", "users", "app", "system", "data", "project", "feature", "the", "can", "our"}
     for cl in claims_res.claims[:6]:
-        terms = {t.lower() for t in cl.english_terms if len(t) >= 2}
+        terms = {t.lower() for t in cl.english_terms if len(t) >= 2} - generic
+        needed = min(2, len(terms))
         # Match routes/features by path or name overlap with English terms
         matched_feats = []
         for f in features:
@@ -183,15 +185,8 @@ def match_claims_to_evidence(
         citations = []
         for snip in overall_snippets:
             low_s = snip.lower()
-            if any(t in low_s for t in terms):
+            if needed and sum(t in low_s for t in terms) >= needed:
                 citations.append(snip.splitlines()[0].lstrip("# ").strip())
-        if not citations and terms and files:
-            for fname, content in files.items():
-                low_f = f"{fname}\n{content}".lower()
-                if any(t in low_f for t in terms):
-                    citations.append(f"{fname}:1")
-                    if len(citations) >= 3:
-                        break
 
         if any(mf["measured_status"] in ("partial", "not found") for mf in matched_feats):
             signal = "mismatch_with_measured_app"
@@ -460,6 +455,8 @@ def run_panel_turn(
     if not judgments and shark_errors:
         raise RuntimeError(f"All five shark evaluations failed: {'; '.join(shark_errors[:2])}")
 
+    failed_sharks = [e.split(":", 1)[0] for e in shark_errors]
+
     winner, mod_reason = moderate_doubts(
         judgments,
         visitor=visitor,
@@ -476,6 +473,15 @@ def run_panel_turn(
             "question": j.question if j.has_doubt else "",
         }
         for j in judgments
+    ] + [
+        {
+            "shark": name,
+            "has_doubt": False,
+            "severity": 0,
+            "evidence": "No usable answer from the model",
+            "question": "",
+        }
+        for name in failed_sharks
     ]
 
     return {

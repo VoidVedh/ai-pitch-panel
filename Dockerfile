@@ -1,8 +1,13 @@
+FROM node:22-slim AS mediapipe
+WORKDIR /mp
+RUN npm pack @mediapipe/tasks-vision && tar -xzf *.tgz
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    MEDIAPIPE_DIR=/app/vendor_mediapipe
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git ca-certificates curl libgomp1 \
@@ -21,6 +26,9 @@ RUN pip install --no-cache-dir -r /app/requirements.txt \
     && playwright install --with-deps chromium
 
 COPY . /app
+COPY --from=mediapipe /mp/package/vision_bundle.mjs /app/vendor_mediapipe/vision_bundle.mjs
+COPY --from=mediapipe /mp/package/wasm /app/vendor_mediapipe/wasm
+RUN python scripts/fetch_assets.py
 
 # Create unprivileged user and persistent data directory
 RUN useradd --create-home --uid 10001 appuser \

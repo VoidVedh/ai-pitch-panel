@@ -180,9 +180,24 @@ def run_exploration(cfg: dict[str, Any]) -> dict[str, Any]:
 
                     page.locator(u_sel).first.fill(str(test_account["username"]), timeout=5000)
                     page.locator(p_sel).first.fill(str(test_account["password"]), timeout=5000)
-                    with page.expect_navigation(timeout=6000) if False else _nullcontext():
+                    statuses: list[int] = []
+
+                    def _record(r):
+                        if r.request.method == "POST" or r.request.is_navigation_request():
+                            statuses.append(r.status)
+
+                    page.on("response", _record)
+                    try:
                         page.locator(s_sel).first.click(timeout=5000)
-                    page.wait_for_load_state("networkidle", timeout=5000)
+                        page.wait_for_load_state("networkidle", timeout=5000)
+                    finally:
+                        page.remove_listener("response", _record)
+
+                    rejected = next((s for s in statuses if s >= 400), None)
+                    if rejected or page.locator(p_sel).first.is_visible():
+                        raise RuntimeError(
+                            f"Login rejected (HTTP {rejected})" if rejected else "Still on the login form after submit"
+                        )
                     shot_name = "00_post_login.png"
                     page.screenshot(path=str(screenshot_dir / shot_name), full_page=False)
                     screenshots.append({"file": shot_name, "path": urlparse(page.url).path or "/", "label": "After test-account login"})
@@ -295,14 +310,6 @@ def run_exploration(cfg: dict[str, Any]) -> dict[str, Any]:
         "deployed_commit": deployed_commit,
         "blocked_requests": blocked_requests[:20],
     }
-
-
-class _nullcontext:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *args):
-        return False
 
 
 def main() -> None:
