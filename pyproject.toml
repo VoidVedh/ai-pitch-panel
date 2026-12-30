@@ -1,0 +1,14 @@
+[project]
+name = "ai-pitch-panel"
+version = "1.0.0"
+description = "Self-hosted, evidence-grounded five-shark AI pitch rehearsal coach supporting English, Hindi, and Marathi."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "e2e: end-to-end Playwright browser tests against real local Ollama",
+]

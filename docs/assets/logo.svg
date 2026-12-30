@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 156" role="img" aria-label="AI Pitch Panel">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1f27"/>
+      <stop offset="55%" stop-color="#133340"/>
+      <stop offset="100%" stop-color="#1a4556"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffb627"/>
+      <stop offset="100%" stop-color="#ff8c42"/>
+    </linearGradient>
+  </defs>
+  <rect width="760" height="156" rx="18" fill="url(#bg)" stroke="#3e7282" stroke-width="2"/>
+  <!-- Stylized Fin & Shield Emblem -->
+  <g transform="translate(28, 26)">
+    <rect width="104" height="104" rx="20" fill="#0d2630" stroke="url(#accent)" stroke-width="2.5"/>
+    <path d="M52 18 L82 30 V54 C82 74 68 87 52 93 C36 87 22 74 22 54 V30 Z" fill="none" stroke="url(#accent)" stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M36 67 C42 50 53 38 66 35 C60 47 60 56 67 67 Z" fill="url(#accent)"/>
+    <circle cx="51" cy="56" r="3" fill="#0b1f27"/>
+  </g>
+  <!-- Title & Tagline -->
+  <text x="156" y="68" font-family="Georgia, 'Times New Roman', serif" font-size="38" font-weight="700" fill="#eef7f7" letter-spacing="0.5">AI Pitch Panel</text>
+  <text x="156" y="99" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="16" fill="#b6d2d9">Local-First, Evidence-Grounded Rehearsal Coach · 5 AI Sharks · EN / हिन्दी / मराठी</text>
+  <!-- 5 Shark Pills -->
+  <g transform="translate(156, 114)" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">
+    <rect x="0" y="0" width="84" height="24" rx="12" fill="#1b3d4b" stroke="#ffb627" stroke-width="1.2"/>
+    <text x="42" y="16" text-anchor="middle" fill="#ffd98a">Market</text>
+    <rect x="94" y="0" width="76" height="24" rx="12" fill="#1b3d4b" stroke="#ffb627" stroke-width="1.2"/>
+    <text x="132" y="16" text-anchor="middle" fill="#ffd98a">Code</text>
+    <rect x="180" y="0" width="78" height="24" rx="12" fill="#1b3d4b" stroke="#ffb627" stroke-width="1.2"/>
+    <text x="219" y="16" text-anchor="middle" fill="#ffd98a">UI/UX</text>
+    <rect x="268" y="0" width="76" height="24" rx="12" fill="#1b3d4b" stroke="#ffb627" stroke-width="1.2"/>
+    <text x="306" y="16" text-anchor="middle" fill="#ffd98a">Logic</text>
+    <rect x="354" y="0" width="90" height="24" rx="12" fill="#1b3d4b" stroke="#5be09d" stroke-width="1.2"/>
+    <text x="399" y="16" text-anchor="middle" fill="#9bf2c6">Security</text>
+  </g>
+</svg>
