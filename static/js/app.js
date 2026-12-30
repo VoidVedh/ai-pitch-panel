@@ -4,6 +4,12 @@
  */
 
 import { AudioPauseTracker, SectionDraftStore } from '/static/js/audio_metrics.js';
+import {
+  LocalMediaPipeGazeMonitor,
+  LookingAwayTracker,
+  analyzeDeliveryText,
+  buildPrivateDeliveryNotes,
+} from '/static/js/coaching.js';
 
 const $ = (id) => document.getElementById(id);
 const SHARK_NAMES = ['Market', 'Code', 'UI/UX', 'Logic', 'Security'];
@@ -23,6 +29,8 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let activeTtsAudio = null;
 const pauseTracker = new AudioPauseTracker({ silenceThreshold: 0.015, longPauseMs: 3000 });
+const gazeTracker = new LookingAwayTracker({ yawThresholdDeg: 28, pitchThresholdDeg: 22, episodeMs: 2500 });
+let gazeMonitor = null;
 const draftStore = new SectionDraftStore(window.localStorage);
 
 // Render 5 shark cards
@@ -822,13 +830,16 @@ $('answer-form').addEventListener('submit', async (e) => {
   });
 });
 
-// Camera consent native dialog
+// Camera consent native dialog + local MediaPipe FaceLandmarker looking-away monitor
 const camDialog = $('camera-consent-dialog');
 $('cambtn').addEventListener('click', () => {
   if ($('cam').srcObject) {
+    gazeMonitor?.stop();
+    gazeMonitor = null;
     $('cam').srcObject.getTracks().forEach((t) => t.stop());
     $('cam').srcObject = null;
     $('cam').hidden = true;
+    $('gaze-status').textContent = '';
     $('cambtn').textContent = 'Turn on camera';
     return;
   }
@@ -844,6 +855,13 @@ camDialog.addEventListener('close', async () => {
     $('cam').srcObject = stream;
     $('cam').hidden = false;
     $('cambtn').textContent = 'Turn off camera';
+    gazeTracker.reset();
+    gazeMonitor = new LocalMediaPipeGazeMonitor($('cam'), gazeTracker, (msg) => {
+      $('gaze-status').textContent = msg;
+    });
+    gazeMonitor.start().catch(() => {
+      $('gaze-status').textContent = 'Camera preview active (local only · MediaPipe gaze model unavailable).';
+    });
   } catch (err) {
     showError(`Could not access camera: ${err.message || err}`);
   }
@@ -959,28 +977,194 @@ $('mic').addEventListener('click', async () => {
   setStatus('Recording audio locally (stays on our server)…', false);
 });
 
+function renderStructuredReport(p) {
+  const cr = p.coaching_report;
+  if (!cr) return;
+  $('report-panel').hidden = false;
+
+  // 1. Readiness score & explainable reasons
+  const rd = $('report-readiness');
+  rd.replaceChildren();
+  const scoreH = document.createElement('h4');
+  scoreH.textContent = `Readiness score: ${cr.readiness_score} / 100`;
+  const ulR = document.createElement('ul');
+  (cr.readiness_reasons || []).forEach((r) => {
+    const li = document.createElement('li');
+    li.textContent = `${r.category} (${r.points}/${r.max_points}): ${r.reason}`;
+    ulR.append(li);
+  });
+  rd.append(scoreH, ulR);
+
+  // 2. Weak answers & better phrasing
+  const wk = $('report-weak');
+  wk.replaceChildren();
+  const wkH = document.createElement('h4');
+  wkH.textContent = `Weak or incomplete answers (${(cr.weak_answers || []).length})`;
+  wk.append(wkH);
+  if (!cr.weak_answers?.length) {
+    const okP = document.createElement('p');
+    okP.className = 'hint';
+    okP.textContent = 'No weak answers recorded in this attempt.';
+    wk.append(okP);
+  } else {
+    cr.weak_answers.forEach((w) => {
+      const box = document.createElement('div');
+      box.className = 'transcript-item';
+      const title = document.createElement('strong');
+      title.textContent = `${w.shark} (${w.section}) · ${w.verdict.toUpperCase()}`;
+      const qP = document.createElement('div');
+      qP.textContent = `Question: ${w.question}`;
+      const evP = document.createElement('div');
+      evP.className = 'hint';
+      evP.textContent = `Evidence: ${w.evidence}`;
+      const betP = document.createElement('div');
+      betP.style.marginTop = '.3rem';
+      betP.textContent = `Better phrasing: ${w.better_answer}`;
+      box.append(title, qP, evP, betP);
+      wk.append(box);
+    });
+  }
+
+  // 3. Security summary card
+  const sec = $('report-security');
+  sec.replaceChildren();
+  const secH = document.createElement('h4');
+  secH.textContent = 'Security summary';
+  const ss = cr.security_summary || {};
+  const secList = document.createElement('ul');
+  [
+    `Redacted secrets in repo: ${ss.redacted_secrets_count ?? 0}`,
+    `Risky side-effect GET routes: ${(ss.risky_get_routes || []).length}`,
+    `Unresolved router prefixes: ${ss.unresolved_prefix_routes_count ?? 0}`,
+    `Deployed vs repo commit: ${ss.commit_match || 'untested'}`,
+    `Security shark doubts raised: ${(ss.security_shark_doubts || []).length}`,
+  ].forEach((txt) => {
+    const li = document.createElement('li');
+    li.textContent = txt;
+    secList.append(li);
+  });
+  sec.append(secH, secList);
+
+  // 4. Actionable roadmap
+  const rm = $('report-roadmap');
+  rm.replaceChildren();
+  const rmH = document.createElement('h4');
+  rmH.textContent = 'Actionable roadmap';
+  const rmOl = document.createElement('ol');
+  (cr.roadmap || []).forEach((step) => {
+    const li = document.createElement('li');
+    li.textContent = step;
+    rmOl.append(li);
+  });
+  rm.append(rmH, rmOl);
+
+  // 5. Private client-side delivery coaching (NEVER sent to server or shared!)
+  const del = $('report-delivery');
+  del.replaceChildren();
+  const delH = document.createElement('h4');
+  delH.textContent = 'Delivery coaching (private — visible only to you)';
+  const allText = (p.pitch_history || []).map((t) => t.text).join(' ') + ' ' + $('text').value;
+  const textStats = analyzeDeliveryText(allText);
+  const audioStats = pauseTracker.getStats();
+  const gazeStats = gazeTracker.totalSamples > 0 ? gazeTracker.getStats() : null;
+  const notes = buildPrivateDeliveryNotes({ audioStats, textStats, gazeStats, spokenWords });
+  const delUl = document.createElement('ul');
+  [
+    `Acoustic long pauses (>3s silence): ${notes.longPauses}`,
+    `Filler words (EN/HI/MR): ${notes.fillerCount}`,
+    `Speaking pace: ${notes.paceNote}`,
+    `Deliberate restarts (stuttering never scored): ${notes.restartCount}`,
+    gazeStats
+      ? `Looking away episodes (MediaPipe): ${notes.lookingAwayCount} (${notes.lookingAwaySeconds}s · on-camera ${notes.eyeContactPercent}%)`
+      : 'Looking away (MediaPipe): camera not enabled',
+  ].forEach((txt) => {
+    const li = document.createElement('li');
+    li.textContent = txt;
+    delUl.append(li);
+  });
+  const pol = document.createElement('p');
+  pol.className = 'hint';
+  pol.textContent = notes.policyNote;
+  del.append(delH, delUl, pol);
+
+  // 6. Progress across attempts
+  const pr = $('report-progress');
+  pr.replaceChildren();
+  const prH = document.createElement('h4');
+  prH.textContent = 'Progress across attempts';
+  const tbl = document.createElement('table');
+  tbl.style.width = '100%';
+  tbl.style.borderCollapse = 'collapse';
+  const thead = document.createElement('thead');
+  const htr = document.createElement('tr');
+  ['Attempt', 'Visitor', 'Language', 'Score', 'Change', 'Strong Answers'].forEach((col) => {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.style.textAlign = 'left';
+    th.style.padding = '.35rem';
+    th.textContent = col;
+    htr.append(th);
+  });
+  thead.append(htr);
+  const tbody = document.createElement('tbody');
+  (cr.attempt_progress || []).forEach((a) => {
+    const tr = document.createElement('tr');
+    const deltaStr = a.delta === null || a.delta === undefined ? '—' : (a.delta >= 0 ? `+${a.delta}` : String(a.delta));
+    [
+      `#${a.attempt_number}${a.is_active ? ' (current)' : ''}`,
+      a.visitor,
+      a.language,
+      a.readiness_score !== null && a.readiness_score !== undefined ? `${a.readiness_score}/100` : '—',
+      deltaStr,
+      `${a.strong_answers}/${a.questions_count}`,
+    ].forEach((val) => {
+      const td = document.createElement('td');
+      td.style.padding = '.35rem';
+      td.textContent = val;
+      tr.append(td);
+    });
+    tbody.append(tr);
+  });
+  tbl.append(thead, tbody);
+  pr.append(prH, tbl);
+}
+
 $('rep').addEventListener('click', async () => {
   if (!projectId) return;
   await withLoading($('rep'), 'Loading report…', async () => {
     const p = await api(`/api/projects/${projectId}/report`);
-    const allText = (p.pitch_history || []).map((t) => t.text).join(' ') + ' ' + $('text').value;
-    const fillers = (allText.match(/\b(um+|uh+|basically|actually|matlab|like)\b/gi) || []).length;
-    const audioStats = pauseTracker.getStats();
-    const wpm = audioStats.speakingSeconds > 1 ? Math.round((spokenWords / audioStats.speakingSeconds) * 60) : 'mic not used';
+    renderProject(p);
+    renderStructuredReport(p);
+  });
+});
 
-    const qBlock = p.questions.length
-      ? p.questions.map((q) =>
-          `${q.shark} (${q.section}): ${q.question}\nClaim: ${q.claim}\nEvidence: ${q.evidence}\nBetter answer: ${q.better_answer}`
-        ).join('\n\n')
-      : 'No shark doubts raised yet.';
+$('save-attempt-btn').addEventListener('click', async () => {
+  if (!projectId) return;
+  await withLoading($('save-attempt-btn'), 'Saving score…', async () => {
+    const p = await api(`/api/projects/${projectId}/finalize-attempt`, { method: 'POST' });
+    renderProject(p);
+    renderStructuredReport(p);
+    await loadProjectsList();
+    setStatus(`Attempt readiness score saved (${p.coaching_report.readiness_score}/100).`, false);
+  });
+});
 
-    $('report').textContent =
-      `${qBlock}\n\n` +
-      `Delivery (private — visible only on your screen)\n` +
-      `Acoustic long pauses (>3s silence): ${audioStats.longPauses}\n` +
-      `Filler words detected: ${fillers}\n` +
-      `Speaking pace (WPM): ${wpm}`;
-    $('report').hidden = false;
+$('retry-weak-btn').addEventListener('click', async () => {
+  if (!projectId) return;
+  await withLoading($('retry-weak-btn'), 'Starting retry attempt…', async () => {
+    const res = await api(`/api/projects/${projectId}/retry-weak`, {
+      method: 'POST',
+      body: { visitor: $('visitor').value, language: $('lang').value },
+    });
+    renderProject(res.project);
+    renderStructuredReport({ ...res.project, coaching_report: res.coaching_report });
+    $('section').value = res.next_section;
+    currentSection = res.next_section;
+    $('active-section-label').textContent = currentSection;
+    $('text').value = '';
+    $('text').focus();
+    renderActiveQuestion(null);
+    setStatus(`New attempt started! Focus on weak section(s): ${res.weak_sections.join(', ')}.`, false);
   });
 });
 

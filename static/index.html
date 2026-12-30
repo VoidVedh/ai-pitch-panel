@@ -332,7 +332,10 @@
 
         <div class="card">
           <h2>4. Pitch room</h2>
-          <video id="cam" autoplay muted playsinline hidden aria-label="Local camera preview"></video>
+          <div style="float: right; text-align: right; max-width: 14rem; margin: 0 0 .75rem .75rem;">
+            <video id="cam" autoplay muted playsinline hidden aria-label="Local camera preview" style="float: none; margin: 0; width: 100%;"></video>
+            <div id="gaze-status" class="hint" aria-live="off"></div>
+          </div>
           <form id="pitch-form">
             <div class="grid-3">
               <div class="field">
@@ -407,6 +410,25 @@
           </div>
 
           <div id="section-transcript" style="margin-top: 1rem;"></div>
+          <div id="report-panel" hidden style="margin-top: 1.25rem;">
+            <div class="row" style="justify-content: space-between;">
+              <h3>Rehearsal report &amp; readiness</h3>
+              <div class="row">
+                <button type="button" id="save-attempt-btn" class="secondary">Save attempt score</button>
+                <button type="button" id="retry-weak-btn">Retry weak sections</button>
+              </div>
+            </div>
+            <div id="report-readiness" class="card" style="background: var(--bg);"></div>
+            <div class="grid-2">
+              <div id="report-weak" class="card" style="background: var(--bg);"></div>
+              <div id="report-security" class="card" style="background: var(--bg);"></div>
+            </div>
+            <div class="grid-2">
+              <div id="report-roadmap" class="card" style="background: var(--bg);"></div>
+              <div id="report-delivery" class="card" style="background: var(--bg);"></div>
+            </div>
+            <div id="report-progress" class="card" style="background: var(--bg);"></div>
+          </div>
           <pre id="report" hidden></pre>
         </div>
       </section>

@@ -40,11 +40,13 @@ from pitch_panel.db import (
     db_conn,
     delete_project_record,
     delete_user_completely,
+    get_db_path,
     init_db,
     list_user_projects,
     load_project,
     record_pitch_turn,
     record_question,
+    save_attempt_score,
     save_new_project,
     update_project_fields,
     update_question_answer,
@@ -59,6 +61,7 @@ from pitch_panel.jobs import get_job, list_user_jobs, submit_background_job
 from pitch_panel.llm import SharkQuestionResponse, call_ollama_structured
 from pitch_panel.panel import evaluate_employee_answer, run_panel_turn
 from pitch_panel.repo import read_repo_snapshot, validate_repo_url
+from pitch_panel.report import compute_readiness_and_report
 from pitch_panel.retrieval import retrieve_code_evidence
 from pitch_panel.routes_detector import detect_routes
 from pitch_panel.security import check_url as _sec_check_url, redact
@@ -96,7 +99,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'",
     )
     return response
@@ -349,6 +352,22 @@ def _analyze_and_store_project(
 @app.get("/")
 def home():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/vendor/mediapipe/{asset_path:path}")
+def serve_mediapipe_asset(asset_path: str):
+    """Serve local MediaPipe FaceLandmarker JS/WASM/model assets without external CDN calls."""
+    mp_root = (Path(__file__).parent / "data" / "mediapipe").resolve()
+    candidate = (mp_root / asset_path).resolve()
+    if not str(candidate).startswith(str(mp_root)) or not candidate.is_file():
+        raise HTTPException(404, "Local MediaPipe asset not found. Run scripts/fetch_assets.py.")
+    media_map = {
+        ".mjs": "application/javascript",
+        ".js": "application/javascript",
+        ".wasm": "application/wasm",
+        ".task": "application/octet-stream",
+    }
+    return FileResponse(candidate, media_type=media_map.get(candidate.suffix.lower(), "application/octet-stream"))
 
 
 @app.get("/api/health")
@@ -802,6 +821,55 @@ def api_answer_followup(
     }
 
 
+@app.post("/api/projects/{pid}/finalize-attempt")
+def api_finalize_attempt(pid: str, user: dict[str, Any] = Depends(require_csrf)):
+    """Snapshot the active attempt's explainable readiness score and roadmap in SQLite."""
+    p = _load_owned_project(pid, user)
+    rep = compute_readiness_and_report(p)
+    aid = p.get("active_attempt_id")
+    if aid:
+        save_attempt_score(
+            aid,
+            readiness_score=rep["readiness_score"],
+            readiness_reasons=rep["readiness_reasons"],
+            roadmap=rep["roadmap"],
+        )
+    refreshed = _load_owned_project(pid, user)
+    return {**format_public_project(refreshed), "coaching_report": compute_readiness_and_report(refreshed)}
+
+
+@app.post("/api/projects/{pid}/retry-weak")
+def api_retry_weak_sections(
+    pid: str,
+    x: NewAttemptRequest | None = None,
+    user: dict[str, Any] = Depends(require_csrf),
+):
+    """Save current attempt score and start a new rehearsal attempt focused on weak sections."""
+    p = _load_owned_project(pid, user)
+    rep = compute_readiness_and_report(p)
+    prev_aid = p.get("active_attempt_id")
+    if prev_aid:
+        save_attempt_score(
+            prev_aid,
+            readiness_score=rep["readiness_score"],
+            readiness_reasons=rep["readiness_reasons"],
+            roadmap=rep["roadmap"],
+        )
+    visitor = x.visitor if (x and x.visitor in VALID_VISITORS) else "client"
+    lang = x.language if x else "en-IN"
+    new_aid = create_new_attempt(pid, user["id"], visitor=visitor, language=lang)
+    weak_sections = rep.get("weak_sections") or ["Problem"]
+    refreshed = _load_owned_project(pid, user)
+    return {
+        "attempt_id": new_aid,
+        "weak_sections": weak_sections,
+        "next_section": weak_sections[0],
+        "project": format_public_project(refreshed),
+        "coaching_report": compute_readiness_and_report(refreshed),
+    }
+
+
 @app.get("/api/projects/{pid}/report")
 def report(pid: str, user: dict[str, Any] = Depends(require_user)):
-    return format_public_project(_load_owned_project(pid, user))
+    p = _load_owned_project(pid, user)
+    return {**format_public_project(p), "coaching_report": compute_readiness_and_report(p)}
